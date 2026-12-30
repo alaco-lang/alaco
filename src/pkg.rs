@@ -940,6 +940,11 @@ fn registry_config(command: RegistryCommand) -> Result<ExitCode> {
                 toml::Value::Table(toml::map::Map::new()),
             );
     }
+    let configured_default = config
+        .get("default-registry")
+        .and_then(toml::Value::as_str)
+        .unwrap_or("github")
+        .to_owned();
     let registries = config["registries"]
         .as_table_mut()
         .expect("table initialized");
@@ -964,11 +969,24 @@ fn registry_config(command: RegistryCommand) -> Result<ExitCode> {
             println!("  Configured registry `{name}`");
         }
         RegistryCommand::List => {
+            let github_label = if configured_default == "github" {
+                " (default)"
+            } else {
+                " (built-in)"
+            };
             println!(
-                "github               https://github.com/alaco-lang/pkg-registry (built-in default)"
+                "github               https://github.com/alaco-lang/pkg-registry{github_label}"
             );
             for (name, url) in registries.iter() {
-                println!("{name:<20} {}", url.as_str().unwrap_or("<invalid>"));
+                let default_label = if name == &configured_default {
+                    " (default)"
+                } else {
+                    ""
+                };
+                println!(
+                    "{name:<20} {}{default_label}",
+                    url.as_str().unwrap_or("<invalid>")
+                );
             }
             return Ok(ExitCode::SUCCESS);
         }
