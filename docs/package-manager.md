@@ -104,21 +104,29 @@ Patches and overrides affect the effective dependency graph used by imports, ins
 
 ## Registries
 
-Configure one or more registries:
+Alaco uses the public GitHub repository [`alaco-lang/pkg-registry`](https://github.com/alaco-lang/pkg-registry) as its built-in default registry. No registry setup is needed for `pkg add`, `pkg search`, or `pkg info`. GitHub Releases store immutable package archives; the repository stores the searchable index and per-package version metadata. Other HTTP registries can still be configured as additional sources:
 
 ```sh
-alaco pkg registry add public https://packages.example/api/v1 --default
 alaco pkg registry add company https://packages.internal/api/v1
 alaco pkg registry list
 alaco pkg registry set-default company
-alaco pkg registry remove company
 ```
 
-`alaco pkg search query` searches every configured registry. Prefix a query with `registry-name::` to search one registry. `alaco pkg info package` displays metadata; use `registry-name::package` for a non-default registry. `alaco pkg add registry-name::package@^1.0` installs from a specific registry.
+`alaco pkg search query` searches the GitHub registry and configured registries. Prefix a query with `registry-name::` to search one registry. `alaco pkg info package` displays metadata; use `registry-name::package` for a non-default registry. `alaco pkg add registry-name::package@^1.0` installs from a specific registry. The built-in registry name is `github`.
 
-Authenticate with `alaco pkg login`. The command prompts without echoing the token, validates it with `/whoami`, and stores it in `~/.config/alaco/credentials.toml` with owner-only permissions on Unix. CI can set `ALACO_TOKEN` instead. `ALACO_REGISTRY` selects a configured registry for login and publishing. Do not put tokens in `Alaco.toml` or source control.
+Authenticate with GitHub CLI first using `gh auth login`, then run `alaco pkg login`. Alaco validates the GitHub token and stores it in `~/.config/alaco/credentials.toml` with owner-only permissions on Unix. Existing `gh` authentication is also used automatically, so `pkg login` is optional when GitHub CLI is already authenticated. CI can set `ALACO_TOKEN` instead. `ALACO_REGISTRY` selects a configured registry for login and publishing. Do not put tokens in `Alaco.toml` or source control.
 
-Publish the current package with `alaco pkg publish`. The client builds a deterministic `.tar.gz` source archive, excludes Git metadata, caches, build output, and symlinks, computes SHA-256, and uploads the archive. The registry rejects a second, different archive for an already published `(name, version)` pair. `alaco pkg owner list package`, `owner add package user`, and `owner remove package user` manage package owners; the registry must never remove its final owner.
+Publish the current package with `alaco pkg publish`. The client builds a deterministic `.tar.gz` source archive, excludes Git metadata, caches, build output, and symlinks, computes SHA-256, creates a GitHub Release tagged `<package>-v<version>`, and uploads the archive. It then opens a pull request containing `packages/<package>.json` and the updated `index.json`. GitHub Actions validates the pull request; a registry maintainer reviews and merges it before the package becomes discoverable. Published versions are immutable. Registry maintainers need write access to `alaco-lang/pkg-registry`; `pkg owner list package`, `owner add package user`, and `owner remove package user` manage repository collaborators because GitHub permissions apply to the registry repository as a whole.
+
+The registry repository has this layout:
+
+```text
+index.json
+packages/
+  <package>.json
+```
+
+`index.json` contains a `packages` array with `name`, `latest`, and `description` fields. Each `packages/<package>.json` file contains package metadata and a `versions` array. A release record contains `version`, `sha256`, `download`, and optional `yanked` fields. Archives are attached to GitHub Releases using the asset name `<package>-<version>.tar.gz`.
 
 ### Self-hosted development registry
 

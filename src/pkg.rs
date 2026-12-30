@@ -945,10 +945,10 @@ fn registry_config(command: RegistryCommand) -> Result<ExitCode> {
         .expect("table initialized");
     match command {
         RegistryCommand::Add { name, url, default } => {
-            if name.is_empty() || !valid_registry_url(&url) {
+            if name.is_empty() || name == "github" || !valid_registry_url(&url) {
                 return Err(crate::aco_error!(
                     30905,
-                    "registry names must be non-empty; remote registry URLs must use HTTPS (HTTP is allowed only for localhost development)"
+                    "registry names must be non-empty and cannot be 'github'; remote registry URLs must use HTTPS (HTTP is allowed only for localhost development)"
                 ));
             }
             registries.insert(
@@ -964,9 +964,9 @@ fn registry_config(command: RegistryCommand) -> Result<ExitCode> {
             println!("  Configured registry `{name}`");
         }
         RegistryCommand::List => {
-            if registries.is_empty() {
-                println!("No registries configured.");
-            }
+            println!(
+                "github               https://github.com/alaco-lang/pkg-registry (built-in default)"
+            );
             for (name, url) in registries.iter() {
                 println!("{name:<20} {}", url.as_str().unwrap_or("<invalid>"));
             }
@@ -988,7 +988,7 @@ fn registry_config(command: RegistryCommand) -> Result<ExitCode> {
             }
         }
         RegistryCommand::SetDefault { name } => {
-            if !registries.contains_key(&name) {
+            if name != "github" && !registries.contains_key(&name) {
                 return Err(crate::aco_error!(
                     30944,
                     "registry '{name}' is not configured"

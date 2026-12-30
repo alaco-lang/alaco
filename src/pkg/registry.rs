@@ -24,6 +24,9 @@ pub struct Registry {
     pub url: String,
 }
 
+const GITHUB_REGISTRY: &str = "alaco-lang/pkg-registry";
+const GITHUB_REGISTRY_URL: &str = "https://raw.githubusercontent.com/alaco-lang/pkg-registry/main";
+
 #[derive(Debug, Clone, Default)]
 struct Config {
     default: Option<String>,
@@ -45,15 +48,17 @@ pub fn search(query: &str) -> Result<()> {
         vec![registry_by_name(name)?]
     } else {
         let config = load_config()?;
-        if config.registries.is_empty() {
-            vec![default_registry()?]
-        } else {
+        let mut registries = vec![Registry {
+            name: "github".into(),
+            url: GITHUB_REGISTRY_URL.into(),
+        }];
+        registries.extend(
             config
                 .registries
                 .into_iter()
-                .map(|(name, url)| Registry { name, url })
-                .collect()
-        }
+                .map(|(name, url)| Registry { name, url }),
+        );
+        registries
     };
     let mut found = 0usize;
     for registry in registries {
@@ -64,12 +69,16 @@ pub fn search(query: &str) -> Result<()> {
                 continue;
             }
         };
-        let data = match get_json(
-            &format!("{}/packages?q={}", registry.url, encode(query)),
-            token.as_deref(),
-        )
-        .and_then(response_data)
-        {
+        let data_result = if is_github_registry(&registry) {
+            get_json(&format!("{}/index.json", registry.url), None)
+        } else {
+            get_json(
+                &format!("{}/packages?q={}", registry.url, encode(query)),
+                token.as_deref(),
+            )
+            .and_then(response_data)
+        };
+        let data = match data_result {
             Ok(data) => data,
             Err(error) => {
                 eprintln!("registry '{}' unavailable: {error}", registry.name);
@@ -87,6 +96,22 @@ pub fn search(query: &str) -> Result<()> {
                 )
             })?;
         for package in packages {
+            let package_name = package
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let description_text = package
+                .get("description")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            if is_github_registry(&registry)
+                && !package_name.to_lowercase().contains(&query.to_lowercase())
+                && !description_text
+                    .to_lowercase()
+                    .contains(&query.to_lowercase())
+            {
+                continue;
+            }
             found += 1;
             let name = package
                 .get("name")
@@ -121,6 +146,33 @@ pub fn info(name: &str, version: Option<&str>) -> Result<()> {
     } else {
         (default_registry()?, name)
     };
+    if is_github_registry(&registry) {
+        let data = github_package_metadata(name)?;
+        if let Some(version) = version {
+            let release = data
+                .get("versions")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|versions| {
+                    versions.iter().find(|release| {
+                        release.get("version").and_then(serde_json::Value::as_str) == Some(version)
+                    })
+                })
+                .cloned()
+                .ok_or_else(|| {
+                    crate::aco_error!(20127, "package '{name}' has no release {version}")
+                })?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&release).expect("JSON serializes")
+            );
+        } else {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&data).expect("JSON serializes")
+            );
+        }
+        return Ok(());
+    }
     let endpoint = match version {
         Some(version) => format!(
             "{}/packages/{}/{}",
@@ -148,18 +200,28 @@ pub fn login() -> Result<()> {
     let registry = default_registry()?;
     let token = if let Some(token) = std::env::var_os("ALACO_TOKEN") {
         token.to_string_lossy().into_owned()
+    } else if is_github_registry(&registry) {
+        gh_output(&["auth", "token"])?
     } else {
         read_hidden_token()?
     };
     if token.trim().is_empty() {
         return Err(crate::aco_error!(20151, "registry token must not be empty"));
     }
-    let response = get_json(&format!("{}/whoami", registry.url), Some(&token))?;
-    let data = response_data(response)?;
-    let username = data
-        .get("username")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("authenticated user");
+    let username = if is_github_registry(&registry) {
+        get_json("https://api.github.com/user", Some(&token))?
+            .get("login")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| crate::aco_error!(20158, "GitHub rejected the supplied token"))?
+            .to_owned()
+    } else {
+        let response = get_json(&format!("{}/whoami", registry.url), Some(&token))?;
+        response_data(response)?
+            .get("username")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("authenticated user")
+            .to_owned()
+    };
     save_token(&registry.name, &token)?;
     println!("  Logged in to {} as {username}", registry.name);
     Ok(())
@@ -173,6 +235,46 @@ pub fn owner_action(action: super::OwnerCommand) -> Result<()> {
         ));
     }
     let registry = default_registry()?;
+    if is_github_registry(&registry) {
+        match action {
+            super::OwnerCommand::List { package } => {
+                github_package_metadata(&package)?;
+                let output = gh_output(&[
+                    "api",
+                    &format!("repos/{GITHUB_REGISTRY}/collaborators"),
+                    "--paginate",
+                    "--jq",
+                    ".[].login",
+                ])?;
+                if output.is_empty() {
+                    println!("No repository collaborators found.");
+                } else {
+                    println!("{output}");
+                }
+            }
+            super::OwnerCommand::Add { package, user } => {
+                github_package_metadata(&package)?;
+                gh_output(&[
+                    "api",
+                    "--method",
+                    "PUT",
+                    &format!("repos/{GITHUB_REGISTRY}/collaborators/{user}"),
+                ])?;
+                println!("  Invited {user} to maintain the GitHub registry");
+            }
+            super::OwnerCommand::Remove { package, user } => {
+                github_package_metadata(&package)?;
+                gh_output(&[
+                    "api",
+                    "--method",
+                    "DELETE",
+                    &format!("repos/{GITHUB_REGISTRY}/collaborators/{user}"),
+                ])?;
+                println!("  Removed {user} from the GitHub registry");
+            }
+        }
+        return Ok(());
+    }
     let token = token_for(&registry)?
         .ok_or_else(|| crate::aco_error!(20172, "not logged in; run `alaco pkg login`"))?;
     match action {
@@ -234,6 +336,17 @@ pub fn publish() -> Result<()> {
     let manifest = Manifest::load(&root.join("Alaco.toml"))?;
     let archive_path = create_source_archive(&root, &manifest.name, &manifest.version)?;
     let checksum = sha256_file(&archive_path)?;
+    if is_github_registry(&registry) {
+        let result = publish_to_github(&manifest, &archive_path, &checksum);
+        let _ = fs::remove_file(&archive_path);
+        let pull_request = result?;
+        println!(
+            "  Submitted {} v{} for registry review ({checksum})",
+            manifest.name, manifest.version
+        );
+        println!("  Review registry changes: {pull_request}");
+        return Ok(());
+    }
     let url = format!(
         "{}/packages/{}/{}",
         registry.url,
@@ -590,6 +703,17 @@ fn resolve_release(
             ));
         }
         read_release(&index_path)?
+    } else if is_github_registry(registry) {
+        let response = github_package_metadata(name)?;
+        fs::create_dir_all(&index_directory).map_err(|error| {
+            crate::aco_error!(20589, "cannot create registry index cache: {error}")
+        })?;
+        fs::write(
+            &index_path,
+            serde_json::to_vec(&response).expect("metadata serializes"),
+        )
+        .map_err(|error| crate::aco_error!(20592, "cannot cache registry metadata: {error}"))?;
+        response
     } else {
         let token = token_for(registry)?;
         let response = response_data(get_json(
@@ -898,7 +1022,7 @@ fn request(
     if let Some(path) = upload {
         command
             .arg("--header")
-            .arg("Content-Type: application/gzip")
+            .arg("Content-Type: application/octet-stream")
             .arg("--data-binary")
             .arg(format!("@{}", path.display()));
     }
@@ -938,14 +1062,275 @@ fn response_data(value: serde_json::Value) -> Result<serde_json::Value> {
     Ok(value.get("data").cloned().unwrap_or(value))
 }
 
+fn is_github_registry(registry: &Registry) -> bool {
+    registry.name == "github" && registry.url == GITHUB_REGISTRY_URL
+}
+
+fn github_package_metadata(name: &str) -> Result<serde_json::Value> {
+    let url = format!("{GITHUB_REGISTRY_URL}/packages/{}.json", encode(name));
+    let body = request("GET", &url, None, None, None)?;
+    serde_json::from_slice(&body)
+        .map_err(|error| crate::aco_error!(20861, "invalid metadata for package '{name}': {error}"))
+}
+
+fn gh_output(args: &[&str]) -> Result<String> {
+    let output = Command::new("gh")
+        .args(args)
+        .output()
+        .map_err(|error| crate::aco_error!(20864, "cannot run GitHub CLI (`gh`): {error}"))?;
+    if !output.status.success() {
+        return Err(crate::aco_error!(
+            20866,
+            "GitHub CLI failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn publish_to_github(manifest: &Manifest, archive: &Path, checksum: &str) -> Result<String> {
+    let tag = format!("{}-v{}", manifest.name, manifest.version);
+    let release = serde_json::json!({
+        "tag_name": tag,
+        "name": format!("{} v{}", manifest.name, manifest.version),
+        "body": format!("Alaco package {} v{}\n\nSHA-256: {checksum}", manifest.name, manifest.version),
+        "draft": false,
+        "prerelease": manifest.version.contains('-')
+    });
+    let token = token_for(&Registry {
+        name: "github".into(),
+        url: GITHUB_REGISTRY_URL.into(),
+    })?
+    .ok_or_else(|| {
+        crate::aco_error!(
+            20869,
+            "GitHub authentication is required; run `gh auth login`"
+        )
+    })?;
+    let mut metadata = match github_package_metadata(&manifest.name) {
+        Ok(metadata) => metadata,
+        Err(error) if is_not_found(&error) => serde_json::json!({
+            "name": manifest.name,
+            "description": manifest.metadata.description,
+            "repository": manifest.metadata.repository,
+            "versions": []
+        }),
+        Err(error) => return Err(error),
+    };
+    let versions = metadata
+        .get_mut("versions")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or_else(|| crate::aco_error!(20874, "package metadata has an invalid versions list"))?;
+    if versions.iter().any(|version| {
+        version.get("version").and_then(serde_json::Value::as_str)
+            == Some(manifest.version.as_str())
+    }) {
+        return Err(crate::aco_error!(
+            20877,
+            "{} v{} is already published",
+            manifest.name,
+            manifest.version
+        ));
+    }
+    let branch = format!("publish/{}-{}", manifest.name, manifest.version);
+    let main_ref = get_json(
+        &format!("https://api.github.com/repos/{GITHUB_REGISTRY}/git/ref/heads/main"),
+        Some(&token),
+    )?;
+    let main_sha = main_ref
+        .get("object")
+        .and_then(|object| object.get("sha"))
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| {
+            crate::aco_error!(20893, "GitHub did not return the registry main commit")
+        })?;
+    request_json(
+        "POST",
+        &format!("https://api.github.com/repos/{GITHUB_REGISTRY}/git/refs"),
+        Some(&token),
+        Some(&serde_json::json!({"ref": format!("refs/heads/{branch}"), "sha": main_sha})),
+    )?;
+    let api = format!("https://api.github.com/repos/{GITHUB_REGISTRY}/releases");
+    let release_response = request_json("POST", &api, Some(&token), Some(&release))?;
+    let release_id = release_response
+        .get("id")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| crate::aco_error!(20871, "GitHub did not return a release ID"))?;
+    let asset_name = format!("{}-{}.tar.gz", manifest.name, manifest.version);
+    let asset_path = archive.with_file_name(&asset_name);
+    fs::copy(archive, &asset_path).map_err(|error| {
+        crate::aco_error!(20895, "cannot prepare GitHub release asset: {error}")
+    })?;
+    let upload_url = format!(
+        "https://uploads.github.com/repos/{GITHUB_REGISTRY}/releases/{release_id}/assets?name={}",
+        encode(&asset_name)
+    );
+    let upload_result = request("POST", &upload_url, Some(&token), None, Some(&asset_path));
+    let _ = fs::remove_file(&asset_path);
+    upload_result?;
+    let download =
+        format!("https://github.com/{GITHUB_REGISTRY}/releases/download/{tag}/{asset_name}");
+    versions.push(serde_json::json!({
+        "version": manifest.version,
+        "sha256": checksum,
+        "download": download,
+        "yanked": false
+    }));
+    versions.sort_by(|left, right| {
+        let left = left
+            .get("version")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|version| semver::Version::parse(version).ok());
+        let right = right
+            .get("version")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|version| semver::Version::parse(version).ok());
+        left.cmp(&right)
+    });
+    let latest = versions
+        .iter()
+        .filter_map(|version| {
+            let raw = version.get("version")?.as_str()?;
+            Some((semver::Version::parse(raw).ok()?, raw))
+        })
+        .max_by(|left, right| left.0.cmp(&right.0))
+        .map(|(_, version)| version.to_owned())
+        .ok_or_else(|| crate::aco_error!(20890, "package metadata has no valid releases"))?;
+    metadata["latest"] = serde_json::Value::String(latest.clone());
+    metadata["description"] =
+        serde_json::Value::String(manifest.metadata.description.clone().unwrap_or_default());
+    metadata["repository"] =
+        serde_json::Value::String(manifest.metadata.repository.clone().unwrap_or_default());
+    let package_json = serde_json::to_string_pretty(&metadata)
+        .map_err(|error| crate::aco_error!(20879, "cannot serialize package metadata: {error}"))?;
+    github_write_file(
+        &format!("packages/{}.json", manifest.name),
+        &package_json,
+        &format!("Publish {} v{}", manifest.name, manifest.version),
+        &branch,
+        &token,
+    )?;
+
+    let mut index = match request(
+        "GET",
+        &format!("{GITHUB_REGISTRY_URL}/index.json"),
+        None,
+        None,
+        None,
+    ) {
+        Ok(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+            .unwrap_or_else(|_| serde_json::json!({"packages": []})),
+        Err(error) if error.to_string().contains("404") => serde_json::json!({"packages": []}),
+        Err(error) => return Err(error),
+    };
+    let packages = index["packages"].as_array_mut().ok_or_else(|| {
+        crate::aco_error!(20882, "GitHub registry index has an invalid packages list")
+    })?;
+    let summary = serde_json::json!({
+        "name": manifest.name,
+        "latest": latest,
+        "description": manifest.metadata.description.clone().unwrap_or_default()
+    });
+    if let Some(existing) = packages.iter_mut().find(|entry| {
+        entry.get("name").and_then(serde_json::Value::as_str) == Some(manifest.name.as_str())
+    }) {
+        *existing = summary;
+    } else {
+        packages.push(summary);
+    }
+    packages.sort_by(|left, right| {
+        left.get("name")
+            .and_then(serde_json::Value::as_str)
+            .cmp(&right.get("name").and_then(serde_json::Value::as_str))
+    });
+    let index_json = serde_json::to_string_pretty(&index)
+        .map_err(|error| crate::aco_error!(20885, "cannot serialize registry index: {error}"))?;
+    github_write_file(
+        "index.json",
+        &index_json,
+        "Update package index",
+        &branch,
+        &token,
+    )?;
+    let pull_request = request_json(
+        "POST",
+        &format!("https://api.github.com/repos/{GITHUB_REGISTRY}/pulls"),
+        Some(&token),
+        Some(&serde_json::json!({
+            "title": format!("Publish {} v{}", manifest.name, manifest.version),
+            "head": branch,
+            "base": "main",
+            "body": format!("Publish {} v{} to the Alaco package registry.\n\nSHA-256: {checksum}", manifest.name, manifest.version)
+        })),
+    )?;
+    pull_request
+        .get("html_url")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            crate::aco_error!(20896, "GitHub did not return the registry pull request URL")
+        })
+}
+
+fn github_write_file(
+    path: &str,
+    content: &str,
+    message: &str,
+    branch: &str,
+    token: &str,
+) -> Result<()> {
+    let url = format!("https://api.github.com/repos/{GITHUB_REGISTRY}/contents/{path}");
+    let read_url = format!("{url}?ref={}", encode(branch));
+    let existing = match get_json(&read_url, Some(token)) {
+        Ok(value) => Some(value),
+        Err(error) if is_not_found(&error) => None,
+        Err(error) => return Err(error),
+    };
+    let encoded = Command::new("base64")
+        .arg("-i")
+        .arg("-")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            child
+                .stdin
+                .take()
+                .expect("base64 stdin")
+                .write_all(content.as_bytes())?;
+            child.wait_with_output()
+        })
+        .map_err(|error| crate::aco_error!(20888, "cannot encode registry metadata: {error}"))?;
+    if !encoded.status.success() {
+        return Err(crate::aco_error!(
+            20897,
+            "base64 could not encode registry metadata: {}",
+            String::from_utf8_lossy(&encoded.stderr).trim()
+        ));
+    }
+    let mut body = serde_json::json!({"message": message, "content": String::from_utf8_lossy(&encoded.stdout).trim(), "branch": branch});
+    if let Some(sha) = existing.and_then(|value| {
+        value
+            .get("sha")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    }) {
+        body["sha"] = serde_json::Value::String(sha);
+    }
+    request_json("PUT", &url, Some(token), Some(&body))?;
+    Ok(())
+}
+
+fn is_not_found(error: &miette::Report) -> bool {
+    error.to_string().contains("404")
+}
+
 fn default_registry() -> Result<Registry> {
     if let Some(name) = std::env::var_os("ALACO_REGISTRY") {
         return registry_by_name(&name.to_string_lossy());
     }
     let config = load_config()?;
-    let name = config.default.or_else(|| (config.registries.len() == 1).then(|| config.registries.keys().next().cloned()).flatten())
-        .ok_or_else(|| crate::aco_error!(20870, "no default package registry is configured; run `alaco pkg registry add <name> <https-url> --default`"))?;
-    registry_by_name(&name)
+    registry_by_name(config.default.as_deref().unwrap_or("github"))
 }
 
 pub fn default_registry_name() -> Result<String> {
@@ -953,6 +1338,12 @@ pub fn default_registry_name() -> Result<String> {
 }
 
 fn registry_by_name(name: &str) -> Result<Registry> {
+    if name == "github" {
+        return Ok(Registry {
+            name: "github".into(),
+            url: GITHUB_REGISTRY_URL.into(),
+        });
+    }
     let config = load_config()?;
     let url = config.registries.get(name).ok_or_else(|| {
         crate::aco_error!(
@@ -1802,6 +2193,21 @@ fn token_for(registry: &Registry) -> Result<Option<String>> {
     if let Some(token) = std::env::var_os("ALACO_TOKEN") {
         return Ok(Some(token.to_string_lossy().into_owned()));
     }
+    if is_github_registry(registry) {
+        let output = Command::new("gh").args(["auth", "token"]).output();
+        return match output {
+            Ok(output) if output.status.success() => {
+                let token = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+                Ok((!token.is_empty()).then_some(token))
+            }
+            Ok(_) => Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(crate::aco_error!(
+                21761,
+                "cannot read GitHub authentication: {error}"
+            )),
+        };
+    }
     let path = credentials_path()?;
     if !path.is_file() {
         return Ok(None);
@@ -1886,9 +2292,19 @@ fn encode(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        create_source_archive, decode, encode, handle_registry_connection, request, sha256_file,
-        valid_segment, verify_installed_integrity,
+        create_source_archive, decode, encode, handle_registry_connection, is_github_registry,
+        registry_by_name, request, sha256_file, valid_segment, verify_installed_integrity,
     };
+
+    #[test]
+    fn github_registry_is_builtin_and_uses_the_official_repository() {
+        let registry = registry_by_name("github").unwrap();
+        assert!(is_github_registry(&registry));
+        assert_eq!(
+            registry.url,
+            "https://raw.githubusercontent.com/alaco-lang/pkg-registry/main"
+        );
+    }
     use sha2::Digest;
     use std::{
         io::{Read, Write},

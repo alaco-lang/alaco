@@ -460,7 +460,7 @@ mod tests {
                 remaining = arguments;
             }
         }
-        assert_eq!(codes.len(), 395, "every error callsite must be catalogued");
+        assert_eq!(codes.len(), 415, "every error callsite must be catalogued");
     }
 
     #[test]
