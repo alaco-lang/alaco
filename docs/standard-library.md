@@ -174,8 +174,14 @@ Import with `import std.args;`. Arguments are captured from the running executab
 | `has_flag(name: string)` | Check for an exact flag token such as `--verbose` or `-v`. |
 | `has_option(name: string)` | Check for an option such as `--output file` or `--output=file`. |
 | `option(name: string, fallback: string)` | Read an option value in either form, returning the fallback when absent. |
+| `option_int(name: string, fallback: int)` | Read and parse an integer option; invalid or missing values use the fallback. |
+| `option_float(name: string, fallback: float)` | Read and parse a finite floating-point option; invalid or missing values use the fallback. |
+| `option_bool(name: string, fallback: bool)` | Read a boolean option. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, and `on`/`off` (case-insensitive). |
+| `describe_option(name: string, value_name: string, description: string)` | Add an option to generated help. Use an empty `value_name` for flags. |
+| `describe_argument(name: string, description: string)` | Add a positional argument to generated help. |
+| `help(program: string, description: string)` | Print generated help and exit successfully when `-h` or `--help` is supplied; otherwise do nothing. |
 
-Pass the option spelling you expect (for example, `"--output"`). Call `option()` before querying positionals so the parser knows which options consume a following value. This is a lightweight parser: it does not validate unknown options, define a schema, or generate help text. For option values beginning with `-`, prefer the `--name=value` form.
+Pass the option spelling you expect (for example, `"--output"`). Register help metadata with `describe_option` and `describe_argument`, then call `help` early in `main`; it automatically handles `-h` and `--help`. Options added with `describe_option` are also registered as value-taking options for positional parsing. Call an option getter before querying positionals so the parser knows which options consume a following value. A separate value beginning with `-` is accepted when it looks numeric (for example, `--count -5`); other dash-prefixed values should use `--name=value`. Typed getters return their fallback when parsing fails. This is a lightweight parser: it does not validate unknown options or reject unknown arguments.
 
 ## `std.path` — lexical path helpers
 

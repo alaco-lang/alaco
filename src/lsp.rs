@@ -149,7 +149,7 @@ impl Server {
                         "foldingRangeProvider":true,
                         "selectionRangeProvider":true,
                         "semanticTokensProvider":{"legend":{"tokenTypes":TOKEN_TYPES,"tokenModifiers":TOKEN_MODIFIERS},"full":true,"range":true},
-                        "codeActionProvider":{"resolveProvider":false,"codeActionKinds":["source.organizeImports"]},
+                        "codeActionProvider":{"resolveProvider":false,"codeActionKinds":["quickfix","source.organizeImports"]},
                         "inlayHintProvider":{"resolveProvider":false},
                         "executeCommandProvider":{"commands":["alaco.checkWorkspace","alaco.checkDocument"]},
                         "experimental":{"alacoServerVersion":"0.1.0","incrementalParsing":false}
@@ -179,6 +179,10 @@ impl Server {
                 let doc = params.get("textDocument").unwrap_or(&Value::Null);
                 let uri = string(doc, "uri");
                 if let Some(current) = self.documents.get_mut(&uri) {
+                    let incoming_version = doc.get("version").and_then(Value::as_i64);
+                    if incoming_version.is_some_and(|version| version <= current.version) {
+                        return Ok(Value::Null);
+                    }
                     for change in params
                         .get("contentChanges")
                         .and_then(Value::as_array)
@@ -205,10 +209,7 @@ impl Server {
                             current.text = replacement;
                         }
                     }
-                    current.version = doc
-                        .get("version")
-                        .and_then(Value::as_i64)
-                        .unwrap_or(current.version);
+                    current.version = incoming_version.unwrap_or(current.version);
                 }
                 self.publish_diagnostics(&uri);
                 Ok(Value::Null)
@@ -222,6 +223,17 @@ impl Server {
                 let uri = string(params.get("textDocument").unwrap_or(&Value::Null), "uri");
                 self.documents.remove(&uri);
                 self.publish_empty_diagnostics(&uri);
+                Ok(Value::Null)
+            }
+            // Workspace files can change while the editor is open (for example,
+            // after a Git checkout or a generated module update). Recheck open
+            // documents so import and module diagnostics do not remain stale.
+            "workspace/didChangeWatchedFiles" => {
+                let mut uris = self.documents.keys().cloned().collect::<Vec<_>>();
+                uris.sort();
+                for uri in uris {
+                    self.publish_diagnostics(&uri);
+                }
                 Ok(Value::Null)
             }
             "textDocument/completion" => Ok(self.completions(params)),
@@ -1402,19 +1414,54 @@ impl Server {
     }
 
     fn code_actions(&self, params: &Value) -> Value {
-        let Some((_, source)) = self.source(params) else {
+        let Some((uri, source)) = self.source(params) else {
             return json!([]);
         };
         let requested = params
             .pointer("/context/only")
             .and_then(Value::as_array)
             .map(|kinds| kinds.iter().filter_map(Value::as_str).collect::<Vec<_>>());
-        if requested.as_ref().is_some_and(|kinds| {
-            !kinds
+        let wants_quickfix = requested
+            .as_ref()
+            .is_none_or(|kinds| kinds.contains(&"quickfix"));
+        let wants_organize = requested.as_ref().is_none_or(|kinds| {
+            kinds
                 .iter()
                 .any(|kind| *kind == "source" || *kind == "source.organizeImports")
-        }) {
-            return json!([]);
+        });
+        let mut actions = Vec::new();
+        if wants_quickfix
+            && let Some(diagnostics) = params
+                .pointer("/context/diagnostics")
+                .and_then(Value::as_array)
+        {
+            for diagnostic in diagnostics {
+                let Some(message) = diagnostic.get("message").and_then(Value::as_str) else {
+                    continue;
+                };
+                let Some((_, suggestion)) = message.split_once("did you mean '") else {
+                    continue;
+                };
+                let Some(suggestion) = suggestion.split('\'').next() else {
+                    continue;
+                };
+                if suggestion.is_empty() || suggestion.contains(char::is_whitespace) {
+                    continue;
+                }
+                let Some(range) = diagnostic.get("range") else {
+                    continue;
+                };
+                actions.push(json!({
+                    "title": format!("Replace with '{}'", suggestion),
+                    "kind": "quickfix",
+                    "isPreferred": true,
+                    "diagnostics": [diagnostic],
+                    "edit": {"changes": {uri: [{"range": range, "newText": suggestion}]}}
+                }));
+            }
+        }
+        if !wants_organize {
+            return json!(actions);
         }
 
         let lines = source.lines().collect::<Vec<_>>();
@@ -1427,7 +1474,7 @@ impl Server {
             }
         }
         if import_indices.len() < 2 {
-            return json!([]);
+            return json!(actions);
         }
         let first = import_indices[0];
         let last = *import_indices.last().unwrap_or(&first);
@@ -1438,7 +1485,7 @@ impl Server {
         let original = imports.clone();
         imports.sort();
         if imports == original {
-            return json!([]);
+            return json!(actions);
         }
         let start_offset = lines
             .iter()
@@ -1452,7 +1499,7 @@ impl Server {
                 .sum::<usize>();
         let new_text = format!("{}\n", imports.join("\n"));
         let uri = string(params.get("textDocument").unwrap_or(&Value::Null), "uri");
-        json!([{
+        actions.push(json!({
             "title":"Sort imports",
             "kind":"source.organizeImports",
             "isPreferred":true,
@@ -1460,7 +1507,8 @@ impl Server {
                 "range":span_range(source,start_offset,end_offset.min(source.len())),
                 "newText":new_text
             }]}}
-        }])
+        }));
+        json!(actions)
     }
 }
 
@@ -2510,6 +2558,53 @@ mod tests {
             actions[0]["edit"]["changes"][uri][0]["newText"].as_str(),
             Some("import std.math;\nimport std.string;\n")
         );
+    }
+
+    #[test]
+    fn code_action_offers_quick_fix_for_name_suggestions() {
+        let mut server = Server::default();
+        let uri = "file:///test.aco";
+        let source = "fn main() { pritnln(1); }";
+        server.documents.insert(
+            uri.into(),
+            Document {
+                text: source.into(),
+                version: 1,
+            },
+        );
+        let diagnostic = diagnostics_for(source, uri).remove(0);
+        let actions = server.code_actions(&json!({
+            "textDocument":{"uri":uri},
+            "context":{"only":["quickfix"],"diagnostics":[diagnostic]}
+        }));
+        assert_eq!(actions.as_array().unwrap().len(), 1);
+        assert_eq!(actions[0]["kind"], "quickfix");
+        assert_eq!(actions[0]["edit"]["changes"][uri][0]["newText"], "println");
+    }
+
+    #[test]
+    fn stale_document_changes_are_ignored() {
+        let mut server = Server::default();
+        let uri = "file:///test.aco";
+        server.documents.insert(
+            uri.into(),
+            Document {
+                text: "fn main() {}".into(),
+                version: 4,
+            },
+        );
+        server
+            .handle(
+                "textDocument/didChange",
+                &json!({
+                    "textDocument":{"uri":uri,"version":3},
+                    "contentChanges":[{"text":"invalid"}]
+                }),
+            )
+            .unwrap();
+        let document = server.documents.get(uri).unwrap();
+        assert_eq!(document.version, 4);
+        assert_eq!(document.text, "fn main() {}");
     }
 
     #[test]

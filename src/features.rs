@@ -203,7 +203,12 @@ fn collect_statement_names(statement: &Stmt, names: &mut HashSet<String>) {
         Stmt::Return(Some(value), _) | Stmt::Throw(value, _) | Stmt::Stop(Some(value), _) => {
             collect_expression_names(value, names)
         }
-        Stmt::If { condition, then_block, else_block, .. } => {
+        Stmt::If {
+            condition,
+            then_block,
+            else_block,
+            ..
+        } => {
             collect_expression_names(condition, names);
             collect_block_names(then_block, names);
             if let Some(else_block) = else_block {
@@ -212,18 +217,26 @@ fn collect_statement_names(statement: &Stmt, names: &mut HashSet<String>) {
         }
         Stmt::Loop { body, .. } => collect_block_names(body, names),
         Stmt::Expr(expression, _) => collect_expression_names(expression, names),
-        Stmt::Match { expression, arms, .. } => {
+        Stmt::Match {
+            expression, arms, ..
+        } => {
             collect_expression_names(expression, names);
             for arm in arms {
                 collect_block_names(&arm.body, names);
             }
         }
-        Stmt::When { condition, body, .. } => {
+        Stmt::When {
+            condition, body, ..
+        } => {
             collect_expression_names(condition, names);
             collect_block_names(body, names);
         }
         Stmt::Watch { body, .. } => collect_block_names(body, names),
-        Stmt::TryCatch { try_block, catch_block, .. } => {
+        Stmt::TryCatch {
+            try_block,
+            catch_block,
+            ..
+        } => {
             collect_block_names(try_block, names);
             collect_block_names(catch_block, names);
         }
@@ -231,10 +244,12 @@ fn collect_statement_names(statement: &Stmt, names: &mut HashSet<String>) {
     }
 }
 
-
 fn generate_watch_condition(body: &Block, span: Span) -> Expr {
     let mut names = HashSet::new();
     collect_block_names(body, &mut names);
+    let mut local_names = HashSet::new();
+    collect_block_local_names(body, &mut local_names);
+    names.retain(|name| !local_names.contains(name));
 
     let mut condition: Option<Expr> = None;
     for name in names {
@@ -259,6 +274,66 @@ fn generate_watch_condition(body: &Block, span: Span) -> Expr {
         }
     }
     condition.unwrap_or(Expr::Bool(false, span))
+}
+
+fn collect_block_local_names(block: &Block, names: &mut HashSet<String>) {
+    for statement in &block.statements {
+        match statement {
+            Stmt::Let { name, .. } | Stmt::Derive { name, .. } => {
+                names.insert(name.clone());
+            }
+            Stmt::Destructure { bindings, .. } => {
+                names.extend(bindings.iter().map(|(_, binding)| binding.clone()));
+            }
+            Stmt::If {
+                then_block,
+                else_block,
+                ..
+            } => {
+                collect_block_local_names(then_block, names);
+                if let Some(else_block) = else_block {
+                    collect_block_local_names(else_block, names);
+                }
+            }
+            Stmt::Loop {
+                binding,
+                kind,
+                body,
+                ..
+            } => {
+                if let Some(binding) = binding {
+                    names.insert(binding.clone());
+                }
+                if let crate::ast::LoopKind::For { variable, .. } = kind {
+                    names.insert(variable.clone());
+                }
+                collect_block_local_names(body, names);
+            }
+            Stmt::Match { arms, .. } => {
+                for arm in arms {
+                    collect_block_local_names(&arm.body, names);
+                }
+            }
+            Stmt::When { body, .. } | Stmt::Watch { body, .. } => {
+                collect_block_local_names(body, names);
+            }
+            Stmt::TryCatch {
+                error_name,
+                try_block,
+                catch_block,
+                ..
+            } => {
+                names.insert(error_name.clone());
+                collect_block_local_names(try_block, names);
+                collect_block_local_names(catch_block, names);
+            }
+            Stmt::Return(..)
+            | Stmt::Throw(..)
+            | Stmt::Stop(..)
+            | Stmt::Skip(..)
+            | Stmt::Expr(..) => {}
+        }
+    }
 }
 
 fn collect_expression_names(expression: &Expr, names: &mut HashSet<String>) {
@@ -361,10 +436,9 @@ fn collect_expression_writes(expression: &Expr, writes: &mut HashSet<String>) {
                     | BinaryOp::SubtractAssign
                     | BinaryOp::MultiplyAssign
                     | BinaryOp::DivideAssign
-            ) {
-                if let Expr::Identifier(name, _) = left.as_ref() {
-                    writes.insert(name.clone());
-                }
+            ) && let Expr::Identifier(name, _) = left.as_ref()
+            {
+                writes.insert(name.clone());
             }
             collect_expression_writes(left, writes);
             collect_expression_writes(right, writes);
@@ -458,7 +532,11 @@ fn expand_block(block: &mut Block) {
     for statement in source {
         if let Stmt::Watch { body, span } = statement {
             let condition = generate_watch_condition(&body, span);
-            new_source.push(Stmt::When { condition, body, span });
+            new_source.push(Stmt::When {
+                condition,
+                body,
+                span,
+            });
         } else {
             new_source.push(statement);
         }

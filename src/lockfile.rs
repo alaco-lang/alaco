@@ -1,6 +1,4 @@
-//! Deterministic lockfile generation for the currently supported Git and path
-//! package sources. Version-only dependencies require a registry, which Alaco
-//! does not provide yet, and are rejected rather than silently left unlocked.
+//! Deterministic lockfile generation for Git, path, and registry package sources.
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -14,30 +12,42 @@ use crate::manifest::{DependencySpec, Manifest};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct LockedPackage {
+    id: String,
     name: String,
     version: String,
     source: String,
     revision: String,
+    checksum: String,
     dependencies: Vec<String>,
 }
 
 pub fn write_for_current_package(check_only: bool) -> Result<ExitCode> {
-    let root = std::env::current_dir()
+    if !check_only && std::env::var_os("ALACO_LOCKED").is_some() {
+        return Err(miette::miette!("locked mode forbids rewriting Alaco.lock"));
+    }
+    let current = std::env::current_dir()
         .map_err(|error| miette::miette!("cannot determine current directory: {error}"))?;
-    let manifest_path = root.join("Alaco.toml");
-    let manifest = Manifest::load(&manifest_path)?;
-    let packages = resolve_graph(&root, &manifest)?;
-    let contents = render_lockfile(&packages);
+    let (root, manifest) = if let Some((workspace_root, workspace_manifest)) =
+        crate::pkg::workspace::discover(&current)?
+    {
+        (workspace_root, workspace_manifest)
+    } else {
+        let manifest = Manifest::load(&current.join("Alaco.toml"))?;
+        (current, manifest)
+    };
+    let packages = resolve_workspace_graph(&root, &manifest)?;
+    let manifest_hash = workspace_manifest_hash(&root, &manifest)?;
+    let contents = render_lockfile(&packages, &manifest_hash);
     let destination = root.join("Alaco.lock");
     if check_only {
         let existing = std::fs::read_to_string(&destination).map_err(|error| {
             miette::miette!(
-                "cannot read '{}': {error}; run `alaco lock`",
+                "cannot read '{}': {error}; run `alaco pkg lock`",
                 destination.display()
             )
         })?;
         if existing != contents {
-            eprintln!("  Alaco.lock is out of date; run `alaco lock` to refresh it");
+            eprintln!("  Alaco.lock is out of date; run `alaco pkg lock` to refresh it");
             return Ok(ExitCode::FAILURE);
         }
         println!("  Alaco.lock is up to date");
@@ -62,21 +72,56 @@ pub fn write_for_current_package(check_only: bool) -> Result<ExitCode> {
 }
 
 pub fn verify_if_present(root: &Path, manifest: &Manifest) -> Result<()> {
-    let path = root.join("Alaco.lock");
+    let (lock_root, lock_manifest) = if let Some((workspace_root, workspace_manifest)) =
+        crate::pkg::workspace::discover(root)?
+    {
+        (workspace_root, workspace_manifest)
+    } else {
+        (root.to_path_buf(), manifest.clone())
+    };
+    let path = lock_root.join("Alaco.lock");
     if !path.is_file() {
+        if std::env::var_os("ALACO_LOCKED").is_some() {
+            return Err(miette::miette!(
+                "locked mode requires an existing Alaco.lock; run `alaco pkg lock` first"
+            ));
+        }
         return Ok(());
     }
     let existing = std::fs::read_to_string(&path)
         .map_err(|error| miette::miette!("cannot read '{}': {error}", path.display()))?;
-    let expected = render_lockfile(&resolve_graph(root, manifest)?);
+    let manifest_hash = workspace_manifest_hash(&lock_root, &lock_manifest)?;
+    let expected = render_lockfile(
+        &resolve_workspace_graph(&lock_root, &lock_manifest)?,
+        &manifest_hash,
+    );
     if existing != expected {
         return Err(miette::miette!(
-            "Alaco.lock does not match Alaco.toml or the installed dependency revisions; run `alaco lock`"
+            "Alaco.lock does not match Alaco.toml or the installed dependency revisions/checksums; run `alaco pkg lock`"
         ));
     }
     Ok(())
 }
 
+fn resolve_workspace_graph(root: &Path, manifest: &Manifest) -> Result<Vec<LockedPackage>> {
+    let mut packages = BTreeMap::<String, LockedPackage>::new();
+    let mut visiting = HashSet::<PathBuf>::new();
+    visit_package(root, root, manifest, &mut packages, &mut visiting)?;
+    if let Some(workspace) = &manifest.workspace {
+        for (member_root, member_manifest) in crate::pkg::workspace::members(root, workspace)? {
+            visit_package(
+                root,
+                &member_root,
+                &member_manifest,
+                &mut packages,
+                &mut visiting,
+            )?;
+        }
+    }
+    Ok(packages.into_values().collect())
+}
+
+#[cfg(test)]
 fn resolve_graph(root: &Path, manifest: &Manifest) -> Result<Vec<LockedPackage>> {
     let mut packages = BTreeMap::<String, LockedPackage>::new();
     let mut visiting = HashSet::<PathBuf>::new();
@@ -104,11 +149,34 @@ fn visit_package(
         ));
     }
 
-    for (dependency_name, spec) in &manifest.dependencies {
+    for (dependency_name, spec) in &manifest.effective_all_dependencies() {
         let dependency_root = dependency_directory(package_root, dependency_name, spec)?;
         let dependency_manifest_path = dependency_root.join("Alaco.toml");
         let dependency_manifest = Manifest::load(&dependency_manifest_path)?;
-        let (source, revision) = match spec {
+        if dependency_manifest.name.replace('-', "_") != dependency_name.replace('-', "_") {
+            return Err(miette::miette!(
+                "dependency key '{dependency_name}' points to package '{}'; names must match after hyphen normalization",
+                dependency_manifest.name
+            ));
+        }
+        if let Some(requirement) = &spec.version {
+            let requirement = semver::VersionReq::parse(requirement).map_err(|error| {
+                miette::miette!("invalid version requirement for '{dependency_name}': {error}")
+            })?;
+            let version =
+                semver::Version::parse(&dependency_manifest.version).map_err(|error| {
+                    miette::miette!(
+                        "installed dependency '{dependency_name}' has invalid version: {error}"
+                    )
+                })?;
+            if !requirement.matches(&version) {
+                return Err(miette::miette!(
+                    "installed dependency '{dependency_name}' is v{}, which does not satisfy '{requirement}'",
+                    dependency_manifest.version
+                ));
+            }
+        }
+        let (source, revision, checksum) = match spec {
             DependencySpec {
                 git: Some(url),
                 rev,
@@ -119,7 +187,7 @@ fn visit_package(
                     .filter(|value| !value.is_empty())
                     .ok_or_else(|| {
                         miette::miette!(
-                            "Git dependency '{}' has no pinned revision; run `alaco add` again",
+                            "Git dependency '{}' has no pinned revision; run `alaco pkg update {dependency_name}` again",
                             dependency_name
                         )
                     })?;
@@ -132,7 +200,7 @@ fn visit_package(
                         revision
                     ));
                 }
-                (format!("git+{url}"), revision.to_owned())
+                (format!("git+{url}"), revision.to_owned(), String::new())
             }
             DependencySpec {
                 path: Some(path), ..
@@ -141,7 +209,38 @@ fn visit_package(
                     .strip_prefix(workspace_root)
                     .map(Path::to_path_buf)
                     .unwrap_or_else(|_| PathBuf::from(path));
-                (format!("path+{}", display.to_string_lossy()), String::new())
+                (
+                    format!("path+{}", display.to_string_lossy()),
+                    String::new(),
+                    String::new(),
+                )
+            }
+            DependencySpec {
+                registry, version, ..
+            } if registry.is_some() || version.is_some() => {
+                crate::pkg::registry::verify_installed_integrity(&dependency_root)?;
+                let metadata_path = dependency_root.join(".alaco-source.json");
+                let metadata: serde_json::Value = serde_json::from_slice(
+                    &std::fs::read(&metadata_path).map_err(|error| {
+                        miette::miette!("registry dependency '{}' is missing source metadata: {error}", dependency_name)
+                    })?,
+                )
+                .map_err(|error| miette::miette!("invalid source metadata for registry dependency '{dependency_name}': {error}"))?;
+                let registry_url = metadata.get("url").and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| miette::miette!("registry dependency '{dependency_name}' has no registry URL in its source metadata"))?;
+                let checksum = metadata
+                    .get("sha256")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| {
+                        miette::miette!(
+                            "registry dependency '{dependency_name}' has no archive checksum"
+                        )
+                    })?;
+                (
+                    format!("registry+{registry_url}"),
+                    String::new(),
+                    checksum.to_owned(),
+                )
             }
             _ => {
                 return Err(miette::miette!(
@@ -152,21 +251,34 @@ fn visit_package(
         };
 
         let nested_names = dependency_manifest
-            .dependencies
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
+            .effective_all_dependencies()
+            .iter()
+            .map(|(nested_name, nested_spec)| {
+                dependency_identity(workspace_root, &dependency_root, nested_name, nested_spec)
+            })
+            .collect::<Result<Vec<_>>>()?;
         let key = format!(
-            "{}@{}#{source}",
-            dependency_manifest.name, dependency_manifest.version
-        );
-        packages.entry(key).or_insert_with(|| LockedPackage {
-            name: dependency_manifest.name.clone(),
-            version: dependency_manifest.version.clone(),
+            "{}@{}#{}{}",
+            dependency_manifest.name,
+            dependency_manifest.version,
             source,
-            revision,
-            dependencies: nested_names,
-        });
+            if revision.is_empty() {
+                String::new()
+            } else {
+                format!("@{revision}")
+            }
+        );
+        packages
+            .entry(key.clone())
+            .or_insert_with(|| LockedPackage {
+                id: key,
+                name: dependency_manifest.name.clone(),
+                version: dependency_manifest.version.clone(),
+                source,
+                revision,
+                checksum,
+                dependencies: nested_names,
+            });
         visit_package(
             workspace_root,
             &dependency_root,
@@ -179,10 +291,55 @@ fn visit_package(
     Ok(())
 }
 
+fn dependency_identity(
+    workspace_root: &Path,
+    package_root: &Path,
+    name: &str,
+    spec: &DependencySpec,
+) -> Result<String> {
+    let dependency_root = dependency_directory(package_root, name, spec)?;
+    let manifest = Manifest::load(&dependency_root.join("Alaco.toml"))?;
+    let (source, revision) = if let Some(url) = &spec.git {
+        let revision = spec.rev.clone().unwrap_or(git_revision(&dependency_root)?);
+        (format!("git+{url}"), revision)
+    } else if let Some(path) = &spec.path {
+        let display = dependency_root
+            .strip_prefix(workspace_root)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|_| PathBuf::from(path));
+        (format!("path+{}", display.to_string_lossy()), String::new())
+    } else {
+        let metadata: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dependency_root.join(".alaco-source.json")).map_err(|error| {
+                miette::miette!("registry dependency '{name}' is missing source metadata: {error}")
+            })?,
+        )
+        .map_err(|error| {
+            miette::miette!("invalid source metadata for registry dependency '{name}': {error}")
+        })?;
+        let url = metadata
+            .get("url")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| miette::miette!("registry dependency '{name}' has no source URL"))?;
+        (format!("registry+{url}"), String::new())
+    };
+    Ok(format!(
+        "{}@{}#{}{}",
+        manifest.name,
+        manifest.version,
+        source,
+        if revision.is_empty() {
+            String::new()
+        } else {
+            format!("@{revision}")
+        }
+    ))
+}
+
 fn dependency_directory(package_root: &Path, name: &str, spec: &DependencySpec) -> Result<PathBuf> {
     let directory = if let Some(path) = &spec.path {
         package_root.join(path)
-    } else if spec.git.is_some() {
+    } else if spec.git.is_some() || spec.registry.is_some() || spec.version.is_some() {
         package_root
             .join(".alaco")
             .join("packages")
@@ -195,7 +352,7 @@ fn dependency_directory(package_root: &Path, name: &str, spec: &DependencySpec) 
     };
     if !directory.join("Alaco.toml").is_file() {
         return Err(miette::miette!(
-            "dependency '{}' is not installed at '{}'; install it before running `alaco lock`",
+            "dependency '{}' is not installed at '{}'; install it before running `alaco pkg lock`",
             name,
             directory.display()
         ));
@@ -219,13 +376,18 @@ fn git_revision(directory: &Path) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-fn render_lockfile(packages: &[LockedPackage]) -> String {
+fn render_lockfile(packages: &[LockedPackage], manifest_hash: &str) -> String {
     let mut root = toml::map::Map::new();
-    root.insert("lock-version".into(), toml::Value::Integer(1));
+    root.insert("lock-version".into(), toml::Value::Integer(2));
+    root.insert(
+        "manifest-sha256".into(),
+        toml::Value::String(manifest_hash.to_owned()),
+    );
     let entries = packages
         .iter()
         .map(|package| {
             let mut table = toml::map::Map::new();
+            table.insert("id".into(), toml::Value::String(package.id.clone()));
             table.insert("name".into(), toml::Value::String(package.name.clone()));
             table.insert(
                 "version".into(),
@@ -236,6 +398,12 @@ fn render_lockfile(packages: &[LockedPackage]) -> String {
                 table.insert(
                     "revision".into(),
                     toml::Value::String(package.revision.clone()),
+                );
+            }
+            if !package.checksum.is_empty() {
+                table.insert(
+                    "checksum".into(),
+                    toml::Value::String(format!("sha256:{}", package.checksum)),
                 );
             }
             table.insert(
@@ -256,6 +424,31 @@ fn render_lockfile(packages: &[LockedPackage]) -> String {
     toml::to_string(&toml::Value::Table(root)).expect("lockfile values are serializable")
 }
 
+fn workspace_manifest_hash(root: &Path, manifest: &Manifest) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut paths = vec![root.join("Alaco.toml")];
+    if let Some(workspace) = &manifest.workspace {
+        paths.extend(
+            crate::pkg::workspace::members(root, workspace)?
+                .into_iter()
+                .map(|(path, _)| path.join("Alaco.toml")),
+        );
+    }
+    paths.sort();
+    paths.dedup();
+    let mut hasher = Sha256::new();
+    for path in paths {
+        let relative = path.strip_prefix(root).unwrap_or(&path);
+        hasher.update(relative.to_string_lossy().as_bytes());
+        hasher.update([0]);
+        hasher.update(std::fs::read(&path).map_err(|error| {
+            miette::miette!("cannot read manifest '{}': {error}", path.display())
+        })?);
+        hasher.update([0]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{LockedPackage, render_lockfile, resolve_graph, verify_if_present};
@@ -264,17 +457,19 @@ mod tests {
     #[test]
     fn lockfile_rendering_is_deterministic_and_keeps_git_revisions() {
         let package = LockedPackage {
+            id: "geometry@1.2.3#git+https://example.invalid/geometry".into(),
             name: "geometry".into(),
             version: "1.2.3".into(),
             source: "git+https://example.invalid/geometry".into(),
             revision: "0123456789abcdef".into(),
+            checksum: String::new(),
             dependencies: vec!["math".into()],
         };
-        let first = render_lockfile(std::slice::from_ref(&package));
-        let second = render_lockfile(&[package]);
+        let first = render_lockfile(std::slice::from_ref(&package), "root-hash");
+        let second = render_lockfile(&[package], "root-hash");
         assert_eq!(first, second);
         let parsed: toml::Value = toml::from_str(&first).unwrap();
-        assert_eq!(parsed["lock-version"].as_integer(), Some(1));
+        assert_eq!(parsed["lock-version"].as_integer(), Some(2));
         assert_eq!(
             parsed["package"][0]["revision"].as_str(),
             Some("0123456789abcdef")
@@ -301,7 +496,12 @@ mod tests {
         assert_eq!(packages.len(), 1);
         assert_eq!(packages[0].name, "utility");
         assert!(packages[0].source.contains("vendor/utility"));
-        fs::write(root.join("Alaco.lock"), render_lockfile(&packages)).unwrap();
+        let manifest_hash = super::workspace_manifest_hash(&root, &manifest).unwrap();
+        fs::write(
+            root.join("Alaco.lock"),
+            render_lockfile(&packages, &manifest_hash),
+        )
+        .unwrap();
         verify_if_present(&root, &manifest).expect("fresh lockfile should validate");
         fs::write(
             dependency.join("Alaco.toml"),

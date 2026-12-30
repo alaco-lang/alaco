@@ -15,7 +15,10 @@ function activate(context) {
     };
     const clientOptions = {
       documentSelector: [{ scheme: 'file', language: 'alaco' }],
-      outputChannel: output
+      outputChannel: output,
+      synchronize: {
+        fileEvents: vscode.workspace.createFileSystemWatcher('**/*.aco')
+      }
     };
     const client = new LanguageClient('alaco', 'Alaco Language Server', serverOptions, clientOptions);
     context.subscriptions.push(client);

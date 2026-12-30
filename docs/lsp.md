@@ -19,15 +19,15 @@ When working from the repository before installing Alaco, use `cargo run -- lsp`
 - Hover for language constructs, user-defined functions and structs, primitive literals, I/O functions, and documented standard-library helpers.
 - Go to definition, find references, document highlights, and rename across open documents.
 - Function signature help, parameter-name inlay hints, document/workspace symbols, folding ranges, selection ranges, and semantic tokens.
-- Document/range/on-type formatting and a source action to sort top-level imports.
+- Document/range/on-type formatting, name-suggestion quick fixes, and a source action to sort top-level imports.
 - Code lenses to check the current document, and links from import paths to matching local source files when those files exist in the workspace.
 - Resolved completion documentation, plus the `alaco.checkWorkspace` server command to refresh diagnostics for all open documents.
 
-The implementation is deliberately in-process and currently reparses a changed document rather than maintaining an incremental syntax tree. Definitions, references, rename, and workspace symbols scan `.aco` files beneath the workspace root on demand; unsaved open buffers override the corresponding files on disk. This avoids requiring every file to be opened, but very large workspaces may benefit from a cached index and file watching. Symbol matching remains lexical, so rename is not yet scope-aware and can affect same-named identifiers that are unrelated. Code actions currently focus on import organization, and inlay hints show parameter names for known local function calls.
+The implementation is deliberately in-process and currently reparses a changed document rather than maintaining an incremental syntax tree. Definitions, references, rename, and workspace symbols scan `.aco` files beneath the workspace root on demand; unsaved open buffers override the corresponding files on disk. Workspace file-change notifications trigger fresh diagnostics for open documents, so edits made by Git or code generators are reflected in the editor. Local-variable rename resolves lexical scopes, including shadowed bindings. Code actions include quick fixes for compiler name suggestions and import organization; inlay hints show parameter names for known local function calls.
 
 ## VS Code
 
-The bundled extension in `editors/vscode` starts `alaco lsp` automatically. Package it from that directory with `npx @vscode/vsce package`, then install the generated VSIX. Configure `alaco.executable` if the executable is not available on VS Code's `PATH`.
+The bundled extension in `editors/vscode` starts `alaco lsp` automatically and watches `.aco` files for workspace changes. Package it from that directory with `npx @vscode/vsce package`, then install the generated VSIX. Configure `alaco.executable` if the executable is not available on VS Code's `PATH`.
 
 ## Neovim (built-in LSP)
 

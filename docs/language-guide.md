@@ -175,7 +175,7 @@ score = 2;
 
 ### Reactive watch blocks
 
-`watch { ... }` blocks automatically track every local variable referenced inside them and re-run the block whenever any referenced variable changes.
+`watch { ... }` blocks automatically track enclosing local variables referenced inside them and re-run the block whenever any referenced variable changes. Variables declared inside the watch body are local to that execution and are not tracked.
 
 ```alaco
 var price = 10;
@@ -353,7 +353,7 @@ function main() {
 
 ## Package manifests
 
-Alaco projects use `Alaco.toml` for package metadata. A minimal manifest has a `[package]` table with `name`, semantic `version`, `edition = "2026"`, and an optional `.aco` `entry` path (default `src/main.aco`). `[dependencies]` accepts Git tables (`git` and an optional pinned `rev`) and local `path` tables. Run `alaco add <git-repo>` to install a library and recursively install its dependencies, pinning each Git dependency to a commit SHA in its parent package's manifest. Import libraries with `import package_name;` or `import package_name.module;`. There is no registry, and cyclic dependency graphs are rejected.
+Alaco projects use `Alaco.toml` for package metadata. A minimal manifest has a `[package]` table with `name`, strict semantic `version`, `edition = "2026"`, and an optional `.aco` `entry` path (default `src/main.aco`). `[dependencies]` accepts Git, local `path`, and registry version requirements. Run `alaco pkg add <source>` to install a dependency; Git revisions and registry archive checksums are recorded in `Alaco.lock`. Development dependencies, optional dependencies, feature activation, workspaces, patches, and overrides are supported. Import libraries with `import package_name;` or `import package_name.module;`. See the [package manager guide](package-manager.md) for registry setup and command details. Cyclic package dependency graphs are rejected.
 
 Use `alaco new my_app` to create a project scaffold, or `alaco init` to initialize the current directory. Inside a project, commands without an explicit source path use the configured entry point where applicable. Keep application code under `src/` and reusable local modules beside the source file that imports them, or in matching subdirectories for dotted module paths.
 

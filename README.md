@@ -41,14 +41,21 @@ When using an installed `alaco` executable, use the same commands directly. The 
 | `alaco explain [file.aco]` | Check a file and show diagnostics when errors are found. |
 | `alaco build [file.aco]` | Build a native executable. Project builds go in `target/`. |
 | `alaco build [file.aco] --output <path>` | Build to a specified output path. |
-| `alaco run [file.aco]` | Compile and run a program, cleaning up the temporary executable. |
+| `alaco run [file.aco] [-- args...]` | Compile and run a program, forwarding arguments after `--` to the program. |
 | `alaco test [path]` | Build and run each `.aco` test program in `tests/`, or in a supplied file/directory. |
 | `alaco clean` | Remove generated artifacts in the current project's `target/` directory. |
 | `alaco doctor` | Check for the C++ compiler and installed standard library. |
-| `alaco manifest` | Validate and display `Alaco.toml` package metadata. |
-| `alaco add <git-repo>` | Install a library from Git and add it to `Alaco.toml`. |
-| `alaco lock` | Resolve installed Git/path dependencies and write `Alaco.lock`. |
-| `alaco lock --check` | Verify that `Alaco.lock` matches the manifest and installed Git revisions. |
+| `alaco pkg manifest` | Validate and display `Alaco.toml` package metadata. |
+| `alaco pkg add <source>` | Add a Git, local-path, or registry dependency. Use `--dev` or `--optional` when appropriate. |
+| `alaco pkg remove <package>` | Remove a dependency and its installed copy. |
+| `alaco pkg update [package]` | Update one dependency or all dependencies. |
+| `alaco pkg outdated` | Check for available dependency updates. |
+| `alaco pkg list` / `tree` / `why <package>` | Inspect direct and transitive dependencies. |
+| `alaco pkg lock [--check]` | Write or verify the deterministic `Alaco.lock` file. |
+| `alaco pkg search <query>` / `info <package>` | Discover registry packages and releases. |
+| `alaco pkg publish` / `login` / `owner` | Publish releases and manage registry access. |
+| `alaco pkg registry` | Configure registries or run a self-hosted development registry. |
+| `alaco pkg audit` / `cache` / `doc` | Check dependency integrity, manage cached archives, and generate package docs. |
 | `alaco lsp` | Start the Language Server Protocol server over stdio for editor features. |
 | `alaco --help` | Show command-line help. |
 
@@ -66,6 +73,8 @@ alaco doctor
 
 Inside a project, `Alaco.toml` defines package metadata and the default entry point. `alaco new` and `alaco init` create a manifest. Pass a `.aco` path to run a standalone file instead.
 
+Pass command-line arguments to the program after `--`, for example `alaco run src/main.aco -- --verbose "hello world"`. The separator keeps program arguments (including values beginning with `-`) separate from Alaco's own options.
+
 ### Package manifests
 
 Every Alaco project uses `Alaco.toml`:
@@ -78,7 +87,7 @@ edition = "2026"
 entry = "src/main.aco"
 
 [dependencies]
-# Git dependencies are added with `alaco add <git-repo>`.
+# Git dependencies can be added with `alaco pkg add <git-repo>`.
 # my_utils = { git = "https://example.com/my_utils.git", rev = "<commit>" }
 # Local packages are also supported: my_utils = { path = "../my_utils" }
 
@@ -91,9 +100,9 @@ cache = true
 source-map = false
 ```
 
-`name` and a semantic `version` are required. `edition` currently supports `2026`; `entry` defaults to `src/main.aco` and must be a relative `.aco` path inside the package. Run `alaco manifest` to validate and inspect the manifest. Run `alaco add <git-repo>` from a project directory to clone a repository containing `Alaco.toml`; Alaco installs it under `.alaco/packages/`, pins the resolved Git commit in `Alaco.toml`, and recursively installs that library's Git and local-path dependencies. `Alaco.lock` records the resolved dependency graph and immutable Git revisions. `alaco lock --check` verifies that the lockfile still matches the manifest and installed checkouts; builds and runs reject a stale lockfile when one is present. Path dependencies remain linked to their local directories and are not content-frozen. Import the package entry with `import package_name;`, or a module with `import package_name.module;`. Hyphens in package names are normalized to underscores for the dependency/import name. There is no registry: version-only declarations without a Git or path source produce an error. Cyclic package dependency graphs are rejected with a diagnostic.
+`name` and a strict semantic `version` are required. `edition` currently supports `2026`; `entry` defaults to `src/main.aco` and must be a relative `.aco` path inside the package. Run `alaco pkg manifest` to validate and inspect the manifest. Use `alaco pkg add <git-repo>`, `alaco pkg add ../local-library`, or `alaco pkg add geometry@^1.2` for Git, path, or registry packages. Registry packages are installed from a configured registry, and their immutable archive SHA-256 is recorded in `Alaco.lock`. Git dependencies are pinned to commit revisions. `alaco pkg lock --check` verifies the manifest hash and resolved dependency graph; builds and runs reject a stale lockfile when one is present. Path dependencies remain linked to their local directories and are intentionally live rather than content-frozen. Import the package entry with `import package_name;`, or a module with `import package_name.module;`. Hyphens in package names are normalized to underscores for the dependency/import name. Cyclic package dependency graphs are rejected with a diagnostic. See the [package manager and registry guide](docs/package-manager.md) for registry setup, workspaces, features, and publishing.
 
-The optional `[build]` table controls native compilation. `target = "native"` uses the host compiler defaults; another value is passed to Clang as `--target=...`. Only the `cpp` backend is supported. `compiler` selects the C++ compiler executable, and each string in `flags` is passed as a separate compiler argument. `cache` enables a local content-addressed cache under `.alaco-cache` beside the output. Alaco still parses, analyzes, and generates C++ on each invocation; when all inputs match, the cache skips the native compile/link step and reuses the executable. Cache keys include source and module content, standard-library files, compiler identity/version, target, and flags. `source-map = true` preserves the generated `.cpp` file and writes a `.cpp.map.json` sidecar. The sidecar maps generated C++ line numbers to Alaco source paths and line numbers wherever C++ `#line` directives are present. Currently, directives cover statements in the main source file; imported-module statements and generated code outside mapped statements have no source mapping. Cross-compilation requires a compiler that supports the requested target and access to that target's headers, libraries, and runtime. There is no dedicated sysroot setting; pass a compiler option such as `--sysroot=/path/to/sysroot` through `flags` when needed. A target triple alone does not provide a sysroot or cross-compilation toolchain.
+The optional `[build]` table controls native compilation. `target = "native"` uses the host compiler defaults; another value is passed to Clang as `--target=...`. Only the `cpp` backend is supported. `compiler` selects the C++ compiler executable, and each string in `flags` is passed as a separate compiler argument. `cache` enables the incremental content-addressed cache under `.alaco-cache` beside the output. Alaco fingerprints the entry source, project modules, installed packages, path dependencies, standard-library files, compiler implementation, compiler identity/version, target, and flags before parsing. When the fingerprint matches, it reuses both the generated C++ and native executable without running lexing, parsing, semantic analysis, code generation, or native compilation. A changed input invalidates the whole program artifact and triggers a full rebuild; module-by-module compilation is not implemented yet. `source-map = true` preserves the generated `.cpp` file and writes a `.cpp.map.json` sidecar, including when an artifact is restored from cache. The sidecar maps generated C++ line numbers to Alaco source paths and line numbers wherever C++ `#line` directives are present. Currently, directives cover statements in the main source file; imported-module statements and generated code outside mapped statements have no source mapping. Cross-compilation requires a compiler that supports the requested target and access to that target's headers, libraries, and runtime. There is no dedicated sysroot setting; pass a compiler option such as `--sysroot=/path/to/sysroot` through `flags` when needed. A target triple alone does not provide a sysroot or cross-compilation toolchain.
 
 ### Tests
 
@@ -101,9 +110,11 @@ Put test programs in `tests/` with one `.aco` file per test. Each file is compil
 
 ## Documentation
 
+- [Language specification](docs/language-specification.md) — the v0.3.0 language design, current implementation status, and planned ownership/runtime model.
 - [Language guide](docs/language-guide.md) — syntax, types, functions, control flow, enums and exhaustive matching, structs, imports, shell expressions, and built-in stateful application systems.
 - [Standard library reference](docs/standard-library.md) — module APIs, return values, and runtime limitations, including SQLite, state, event streams, durable workflow checkpoints, and schema versioning.
 - [Project workflow](docs/project-workflow.md) — create a project, use the check-run-build cycle, resolve local modules, and interpret diagnostics.
+- [Package manager](docs/package-manager.md) — dependency management, registries, publishing, workspaces, features, lockfiles, auditing, and package documentation.
 - [Examples catalog](examples/README.md) — runnable examples grouped by language feature, module, and package workflow, including an intentional diagnostic fixture.
 - [Editor support](editors/README.md) — VS Code, Neovim, and Vim syntax highlighting, compiler commands, and LSP integration.
 - [Language Server](docs/lsp.md) — LSP setup, editor features, and current implementation boundaries.

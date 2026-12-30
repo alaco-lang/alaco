@@ -42,7 +42,7 @@ The package name and semantic version are required. The current supported editio
 From the project root, run:
 
 ```sh
-alaco add https://github.com/example/geometry-alaco.git
+alaco pkg add https://github.com/example/geometry-alaco.git
 ```
 
 The repository must contain a valid `Alaco.toml`. Alaco clones it into `.alaco/packages/<name>`, reads its package name, and adds a Git dependency pinned to the current commit in your project's `Alaco.toml`:
@@ -52,23 +52,24 @@ The repository must contain a valid `Alaco.toml`. Alaco clones it into `.alaco/p
 geometry = { git = "https://github.com/example/geometry-alaco.git", rev = "<commit-hash>" }
 ```
 
-The package can then be imported by its dependency name. `import geometry;` loads the dependency's configured `entry` file (library authors should set `entry = "src/lib.aco"`). `import geometry.shapes;` loads `shapes.aco` from the package root, or `src/shapes.aco` when the root-level module is absent. Hyphens in package names are converted to underscores for import names. Alaco uses Git directly; there is no package registry. Running `alaco add` recursively installs Git and local-path dependencies declared by each library. Git dependencies are pinned to the resolved commit SHA in each package's manifest. Cyclic dependency graphs are rejected. Version-only declarations without a Git or path source are not fetchable and produce an error.
+The package can then be imported by its dependency name. `import geometry;` loads the dependency's configured `entry` file (library authors should set `entry = "src/lib.aco"`). `import geometry.shapes;` loads `shapes.aco` from the package root, or `src/shapes.aco` when the root-level module is absent. Hyphens in package names are converted to underscores for import names. `alaco pkg add` recursively installs Git, registry, and local-path dependencies declared by each library. Git dependencies are pinned to resolved commit SHAs; registry releases are pinned by exact version and archive checksum in `Alaco.lock`. Cyclic dependency graphs are rejected.
 
-To refresh a dependency to a newer commit, remove its manifest entry and installed `.alaco/packages/<name>` directory, then run `alaco add <git-repository>` again.
+Use `alaco pkg update [package]` to update Git and registry dependencies. Use `alaco pkg remove <package>` to remove a dependency. `alaco pkg outdated` checks for updates without changing files.
 
-`alaco add` refreshes `Alaco.lock` when the complete dependency graph can be resolved. Run `alaco lock` to regenerate it manually, or `alaco lock --check` in CI to reject stale lock data. A project with an `Alaco.lock` is checked against the manifest and installed Git revisions before a build or run. Local path dependencies are intentionally live directories and are not content-frozen. Version-only requirements remain unsupported until a package registry exists.
+`alaco pkg add` refreshes `Alaco.lock` when the complete dependency graph can be resolved. Run `alaco pkg lock` to regenerate it manually, or `alaco pkg lock --check` in CI to reject stale lock data. A project with an `Alaco.lock` is checked against the manifest digest, installed Git revisions, and registry checksums before a build or run. Local path dependencies are intentionally live directories and are not content-frozen. Configure registries and publish packages with the commands documented in the [package manager guide](package-manager.md).
 
 ## 4. Use the check-run-build cycle
 
 ```sh
 alaco check src/main.aco
 alaco run src/main.aco
+alaco run src/main.aco -- --verbose "hello world"
 alaco build src/main.aco
 ```
 
 - `check` parses and analyzes the program without producing a native executable.
-- `run` compiles and executes the program, then cleans up its temporary executable.
-- `build` produces a native executable; use `--output path` to choose the output path.
+- `run` compiles and executes the program, then cleans up its temporary executable. Pass program arguments after `--`; they are forwarded unchanged, including arguments that begin with `-`.
+- `build` produces a native executable; use `--output path` to choose the output path. With the default cache enabled, unchanged inputs reuse the generated C++ and executable before the compiler frontend runs; edits to project modules, installed packages, path dependencies, or the standard library trigger a rebuild.
 - `test` discovers and runs `.aco` test programs under `tests/`, or under a supplied file/directory.
 - `test --list` previews discovered files; `test --filter <text>` selects matching paths. `test --setup <file>` and `test --teardown <file>` run suite-level programs around the tests. Hooks run as separate processes, so persistent fixtures must use files or external services.
 - `fmt` formats the selected source file; `fmt --check` reports drift without writing.

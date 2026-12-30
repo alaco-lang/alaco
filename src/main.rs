@@ -13,10 +13,12 @@ mod lsp;
 mod manifest;
 mod optimizer;
 mod parser;
+mod pkg;
 mod stdlib;
 mod token;
 
 use std::{
+    ffi::OsString,
     fs,
     io::IsTerminal,
     path::{Path, PathBuf},
@@ -41,6 +43,30 @@ use compiler::Compiler;
 struct Cli {
     #[command(subcommand)]
     command: Option<CommandKind>,
+
+    /// Activate one or more package features for compilation.
+    #[arg(long, global = true, value_delimiter = ',')]
+    features: Vec<String>,
+
+    /// Activate every declared package feature.
+    #[arg(long, global = true)]
+    all_features: bool,
+
+    /// Do not activate the package's default feature set.
+    #[arg(long, global = true)]
+    no_default_features: bool,
+
+    /// Do not access package registries or fetch Git dependencies.
+    #[arg(long, global = true)]
+    offline: bool,
+
+    /// Refuse operations that would change the lockfile.
+    #[arg(long, global = true)]
+    locked: bool,
+
+    /// Combine offline and locked modes.
+    #[arg(long, global = true)]
+    frozen: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -90,7 +116,13 @@ enum CommandKind {
     },
 
     /// Compile and run an Alaco program.
-    Run { file: Option<PathBuf> },
+    Run {
+        file: Option<PathBuf>,
+
+        /// Arguments passed to the program after `--`.
+        #[arg(last = true)]
+        args: Vec<OsString>,
+    },
 
     /// Compile and run test programs from tests/ (or a supplied file/directory).
     Test {
@@ -121,24 +153,166 @@ enum CommandKind {
     /// Check whether the Alaco build tools are installed correctly.
     Doctor,
 
+    /// Manage Alaco packages and dependencies.
+    Pkg {
+        #[command(subcommand)]
+        command: PkgCommand,
+    },
+
+    /// Start the Alaco Language Server Protocol (LSP) server over stdio.
+    Lsp,
+}
+
+#[derive(Subcommand, Debug)]
+enum PkgCommand {
     /// Validate and display the current package manifest.
     Manifest,
 
-    /// Add a library from a Git repository and record it in Alaco.toml.
+    /// Install all dependencies declared by the current package or workspace member.
+    Install,
+
+    /// Add a package from a Git URL, local path, or registry.
     Add {
-        /// Git repository URL (HTTPS or SSH).
-        git_repo: String,
+        /// Git URL, local path, or package name (optionally with @version).
+        source: String,
+        /// Add the package to [dev-dependencies].
+        #[arg(long)]
+        dev: bool,
+        /// Mark the dependency as opt-in through a feature.
+        #[arg(long)]
+        optional: bool,
+        /// Enable package features on the dependency.
+        #[arg(long = "dep-features", value_delimiter = ',')]
+        dep_features: Vec<String>,
+        /// Select a Git branch for Git dependencies.
+        #[arg(long, requires = "source")]
+        branch: Option<String>,
+        /// Select a Git tag for Git dependencies.
+        #[arg(long, requires = "source")]
+        tag: Option<String>,
+        /// Pin a Git dependency to a revision or commit.
+        #[arg(long, requires = "source")]
+        rev: Option<String>,
     },
 
-    /// Resolve package dependencies and write Alaco.lock.
+    /// Remove a dependency from the project.
+    Remove { package: String },
+
+    /// Update one dependency or all dependencies.
+    Update { package: Option<String> },
+
+    /// Show dependencies that have newer available releases.
+    Outdated,
+
+    /// Display the dependency graph.
+    Tree,
+
+    /// List direct project dependencies.
+    List,
+
+    /// Resolve dependencies and write Alaco.lock.
     Lock {
         /// Check the existing lockfile without writing it.
         #[arg(long)]
         check: bool,
     },
 
-    /// Start the Alaco Language Server Protocol (LSP) server over stdio.
-    Lsp,
+    /// Search configured package registries.
+    Search { query: String },
+
+    /// Display package metadata and available versions.
+    Info {
+        package: String,
+        /// Show metadata for one exact release.
+        #[arg(long)]
+        version: Option<String>,
+    },
+
+    /// Publish the current package to a registry.
+    Publish,
+
+    /// Authenticate with a package registry.
+    Login,
+
+    /// Manage package ownership.
+    Owner {
+        #[command(subcommand)]
+        action: OwnerCommand,
+    },
+
+    /// Explain why a dependency is present in the dependency graph.
+    Why { package: String },
+
+    /// Inspect and clean the global package cache.
+    Cache {
+        #[command(subcommand)]
+        command: CacheCommand,
+    },
+
+    /// Inspect and validate the current workspace.
+    Workspace {
+        #[command(subcommand)]
+        command: WorkspaceCommand,
+    },
+
+    /// Audit dependencies for known advisories and integrity problems.
+    Audit,
+
+    /// Generate package documentation.
+    Doc,
+
+    /// List package features and their dependency activations.
+    Features,
+
+    /// Manage package registries.
+    Registry {
+        #[command(subcommand)]
+        command: RegistryCommand,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum OwnerCommand {
+    List { package: String },
+    Add { package: String, user: String },
+    Remove { package: String, user: String },
+}
+
+#[derive(Subcommand, Debug)]
+enum RegistryCommand {
+    /// Add or update a named registry.
+    Add {
+        name: String,
+        url: String,
+        #[arg(long)]
+        default: bool,
+    },
+    /// List configured registries.
+    List,
+    /// Remove a configured registry.
+    Remove { name: String },
+    /// Select the default registry for unqualified package names.
+    SetDefault { name: String },
+    /// Run a self-hosted development registry (place behind HTTPS for remote use).
+    Serve {
+        #[arg(default_value = "registry-data")]
+        root: PathBuf,
+        #[arg(long, default_value = "127.0.0.1:8787")]
+        bind: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum CacheCommand {
+    Info,
+    Verify,
+    Clean,
+}
+
+#[derive(Subcommand, Debug)]
+enum WorkspaceCommand {
+    List,
+    Check,
 }
 
 fn main() -> ExitCode {
@@ -218,6 +392,47 @@ fn dimmed(value: impl std::fmt::Display) -> String {
 fn run_cli() -> Result<ExitCode> {
     let cli = Cli::parse();
 
+    let manifest_path = PathBuf::from("Alaco.toml");
+    let feature_manifest =
+        if cli.all_features || cli.no_default_features || !cli.features.is_empty() {
+            if manifest_path.is_file() {
+                Some(crate::manifest::Manifest::load(&manifest_path)?)
+            } else if !cli.features.is_empty() {
+                return Err(miette::miette!(
+                    "--features requires a project with Alaco.toml"
+                ));
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+    if let Some(manifest) = &feature_manifest {
+        manifest.validate_requested_features(&cli.features)?;
+        let suffix = manifest.name.replace('-', "_").to_ascii_uppercase();
+        // The CLI is single-threaded before compilation starts; these values
+        // are consumed by manifest loading while resolving optional packages.
+        unsafe {
+            if cli.all_features {
+                std::env::set_var(format!("ALACO_ALL_FEATURES_{suffix}"), "1");
+            }
+            if !cli.features.is_empty() {
+                std::env::set_var(format!("ALACO_FEATURES_{suffix}"), cli.features.join(","));
+            }
+            if cli.no_default_features {
+                std::env::set_var(format!("ALACO_NO_DEFAULT_FEATURES_{suffix}"), "1");
+            }
+        }
+    }
+    unsafe {
+        if cli.offline || cli.frozen {
+            std::env::set_var("ALACO_OFFLINE", "1");
+        }
+        if cli.locked || cli.frozen {
+            std::env::set_var("ALACO_LOCKED", "1");
+        }
+    }
+
     match cli.command {
         Some(CommandKind::New { name }) => new_project(&name),
 
@@ -237,7 +452,7 @@ fn run_cli() -> Result<ExitCode> {
             build(&resolve_source(file)?, output.as_deref())
         }
 
-        Some(CommandKind::Run { file }) => run(&resolve_source(file)?),
+        Some(CommandKind::Run { file, args }) => run(&resolve_source(file)?, &args),
 
         Some(CommandKind::Test {
             path,
@@ -257,11 +472,7 @@ fn run_cli() -> Result<ExitCode> {
 
         Some(CommandKind::Doctor) => doctor(),
 
-        Some(CommandKind::Manifest) => show_manifest(),
-
-        Some(CommandKind::Add { git_repo }) => add_dependency(&git_repo),
-
-        Some(CommandKind::Lock { check }) => lockfile::write_for_current_package(check),
+        Some(CommandKind::Pkg { command }) => pkg::run(command),
 
         Some(CommandKind::Lsp) => lsp::run()
             .map(|()| ExitCode::SUCCESS)
@@ -457,10 +668,40 @@ fn show_manifest() -> Result<ExitCode> {
     for (name, dependency) in &manifest.dependencies {
         println!("    {name} = {}", dependency.display_description());
     }
+    println!(
+        "  Development dependencies: {}",
+        manifest.dev_dependencies.len()
+    );
+    for (name, dependency) in &manifest.dev_dependencies {
+        println!("    {name} = {}", dependency.display_description());
+    }
+    println!("  Features: {}", manifest.features.len());
+    if let Some(workspace) = &manifest.workspace {
+        println!("  Workspace members: {}", workspace.members.len());
+    }
+    if let Some(description) = &manifest.metadata.description {
+        println!("  Description: {description}");
+    }
+    if let Some(license) = &manifest.metadata.license {
+        println!("  License: {license}");
+    }
     Ok(ExitCode::SUCCESS)
 }
 
-fn add_dependency(git_repo: &str) -> Result<ExitCode> {
+fn add_dependency(
+    git_repo: &str,
+    dev: bool,
+    optional: bool,
+    features: &[String],
+    branch: Option<&str>,
+    tag: Option<&str>,
+    requested_revision: Option<&str>,
+) -> Result<ExitCode> {
+    if std::env::var_os("ALACO_OFFLINE").is_some() {
+        return Err(miette::miette!(
+            "offline mode: cannot clone Git dependency '{git_repo}'"
+        ));
+    }
     if git_repo.trim().is_empty() || git_repo.chars().any(char::is_control) {
         return Err(miette::miette!("provide a valid Git repository URL"));
     }
@@ -484,9 +725,12 @@ fn add_dependency(git_repo: &str) -> Result<ExitCode> {
         })?;
     }
 
-    let clone = Command::new("git")
-        .arg("clone")
-        .arg("--quiet")
+    let mut clone_command = Command::new("git");
+    clone_command.args(["clone", "--quiet"]);
+    if let Some(reference) = branch.or(tag) {
+        clone_command.args(["--branch", reference, "--single-branch"]);
+    }
+    let clone = clone_command
         .arg("--")
         .arg(git_repo)
         .arg(&temporary)
@@ -495,6 +739,35 @@ fn add_dependency(git_repo: &str) -> Result<ExitCode> {
     if !clone.success() {
         let _ = fs::remove_dir_all(&temporary);
         return Err(miette::miette!("Git clone failed for '{git_repo}'"));
+    }
+
+    if let Some(revision) = requested_revision {
+        let fetch = Command::new("git")
+            .arg("-C")
+            .arg(&temporary)
+            .args(["fetch", "origin", revision])
+            .status()
+            .map_err(|error| miette::miette!("failed to fetch requested Git revision: {error}"))?;
+        if !fetch.success() {
+            let _ = fs::remove_dir_all(&temporary);
+            return Err(miette::miette!(
+                "Git revision '{revision}' could not be fetched from '{git_repo}'"
+            ));
+        }
+        let checkout = Command::new("git")
+            .arg("-C")
+            .arg(&temporary)
+            .args(["checkout", "--quiet", "--detach", revision])
+            .status()
+            .map_err(|error| {
+                miette::miette!("failed to check out requested Git revision: {error}")
+            })?;
+        if !checkout.success() {
+            let _ = fs::remove_dir_all(&temporary);
+            return Err(miette::miette!(
+                "Git revision '{revision}' could not be checked out"
+            ));
+        }
     }
 
     let package_manifest_path = temporary.join("Alaco.toml");
@@ -524,7 +797,7 @@ fn add_dependency(git_repo: &str) -> Result<ExitCode> {
         ));
     }
     if manifest
-        .dependencies
+        .effective_all_dependencies()
         .keys()
         .any(|name| name.replace('-', "_") == dependency_name)
     {
@@ -550,6 +823,11 @@ fn add_dependency(git_repo: &str) -> Result<ExitCode> {
         .trim()
         .to_owned();
 
+    let dependency_features = crate::manifest::DependencySpec {
+        features: features.to_vec(),
+        ..crate::manifest::DependencySpec::default()
+    };
+    pkg::write_dependency_features(&temporary, &dependency_features)?;
     if let Err(error) =
         install_git_dependency_tree(&temporary, &mut vec![format!("git:{git_repo}")])
     {
@@ -570,8 +848,31 @@ fn add_dependency(git_repo: &str) -> Result<ExitCode> {
         .map_err(|error| miette::miette!("cannot read '{}': {error}", manifest_path.display()))?;
     let git_value = toml::Value::String(git_repo.to_owned());
     let rev_value = toml::Value::String(revision.clone());
-    let declaration = format!("{dependency_name} = {{ git = {git_value}, rev = {rev_value} }}");
-    let updated = insert_dependency(&source, &declaration);
+    let mut fields = format!("git = {git_value}");
+    if let Some(branch) = branch {
+        fields.push_str(&format!(", branch = {:?}", branch));
+    }
+    if let Some(tag) = tag {
+        fields.push_str(&format!(", tag = {:?}", tag));
+    }
+    fields.push_str(&format!(", rev = {rev_value}"));
+    if optional {
+        fields.push_str(", optional = true");
+    }
+    if !features.is_empty() {
+        fields.push_str(&format!(", features = {:?}", features));
+    }
+    let declaration = format!("{dependency_name} = {{ {fields} }}");
+    let updated = insert_dependency_in_section(
+        &source,
+        if dev {
+            "dev-dependencies"
+        } else {
+            "dependencies"
+        },
+        &declaration,
+    );
+    crate::manifest::Manifest::parse(&updated, &manifest_path)?;
 
     fs::rename(&temporary, &destination).map_err(|error| {
         miette::miette!(
@@ -579,12 +880,15 @@ fn add_dependency(git_repo: &str) -> Result<ExitCode> {
             destination.display()
         )
     })?;
-    if let Err(error) = fs::write(&manifest_path, updated) {
+    if let Err(error) = pkg::write_atomic(&manifest_path, updated.as_bytes()) {
         let _ = fs::remove_dir_all(&destination);
-        return Err(miette::miette!(
-            "failed to update '{}': {error}",
-            manifest_path.display()
-        ));
+        return Err(error);
+    }
+
+    if let Err(error) = crate::lockfile::write_for_current_package(false) {
+        let _ = pkg::write_atomic(&manifest_path, source.as_bytes());
+        let _ = fs::remove_dir_all(&destination);
+        return Err(error);
     }
 
     println!("  {} Added library `{dependency_name}`", green("✓"));
@@ -594,9 +898,6 @@ fn add_dependency(git_repo: &str) -> Result<ExitCode> {
     println!(
         "\n  Import it in your source with `import {dependency_name};` or `import {dependency_name}.module;`."
     );
-    if let Err(error) = crate::lockfile::write_for_current_package(false) {
-        eprintln!("  Warning: dependency added, but Alaco.lock was not updated: {error}");
-    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -615,7 +916,7 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
         .map_err(|error| miette::miette!("cannot read '{}': {error}", manifest_path.display()))?;
     let package_dir = package_root.join(".alaco").join("packages");
 
-    for (dependency_name, spec) in &manifest.dependencies {
+    for (dependency_name, spec) in &manifest.effective_all_dependencies() {
         if let Some(local_path) = &spec.path {
             let path = package_root
                 .join(local_path)
@@ -641,18 +942,29 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
                 ));
             }
             active.push(identity);
+            pkg::write_dependency_features(&path, spec)?;
             let result = install_git_dependency_tree(&path, active);
             active.pop();
             result?;
             continue;
         }
 
+        if spec.registry.is_some() || (spec.version.is_some() && spec.git.is_none()) {
+            crate::pkg::registry::install_dependency(package_root, dependency_name, spec, active)?;
+            continue;
+        }
+
         let Some(repository) = &spec.git else {
             return Err(miette::miette!(
-                "dependency '{dependency_name}' in '{}' has no Git or path source; Alaco has no package registry, so use `alaco add <git-repository>` or a `path` declaration",
+                "dependency '{dependency_name}' in '{}' has no supported source; use a Git URL, local path, or configured registry requirement",
                 manifest_path.display()
             ));
         };
+        if std::env::var_os("ALACO_OFFLINE").is_some() {
+            return Err(miette::miette!(
+                "offline mode: Git dependency '{dependency_name}' is not already installed"
+            ));
+        }
         let identity = format!("git:{repository}");
         if active.contains(&identity) {
             return Err(miette::miette!(
@@ -690,10 +1002,80 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
         })?;
         let destination = package_dir.join(&install_name);
         if destination.exists() {
-            return Err(miette::miette!(
-                "dependency '{dependency_name}' is already present at '{}'; remove that installed package and retry",
-                destination.display()
-            ));
+            let installed = crate::manifest::Manifest::load(&destination.join("Alaco.toml"))?;
+            if installed.name.replace('-', "_") != install_name {
+                return Err(miette::miette!(
+                    "installed directory for '{dependency_name}' contains package '{}'",
+                    installed.name
+                ));
+            }
+            if let Some(revision) = &spec.rev {
+                let current = Command::new("git")
+                    .arg("-C")
+                    .arg(&destination)
+                    .args(["rev-parse", "HEAD"])
+                    .output()
+                    .map_err(|error| {
+                        miette::miette!(
+                            "cannot inspect installed Git dependency '{dependency_name}': {error}"
+                        )
+                    })?;
+                let current = String::from_utf8_lossy(&current.stdout).trim().to_owned();
+                if current != *revision {
+                    let reset_manifest = Command::new("git")
+                        .arg("-C")
+                        .arg(&destination)
+                        .args(["checkout", "--quiet", "--", "Alaco.toml"])
+                        .status()
+                        .map_err(|error| miette::miette!("cannot reset generated manifest changes for '{dependency_name}': {error}"))?;
+                    if !reset_manifest.success() {
+                        return Err(miette::miette!(
+                            "cannot reset installed manifest for '{dependency_name}'"
+                        ));
+                    }
+                    let mut checkout = Command::new("git");
+                    checkout
+                        .arg("-C")
+                        .arg(&destination)
+                        .args(["checkout", "--quiet", "--detach", revision]);
+                    let mut status = checkout.status().map_err(|error| {
+                        miette::miette!(
+                            "cannot check out pinned revision for '{dependency_name}': {error}"
+                        )
+                    })?;
+                    if !status.success() && std::env::var_os("ALACO_OFFLINE").is_none() {
+                        status = Command::new("git")
+                            .arg("-C")
+                            .arg(&destination)
+                            .args(["fetch", "--quiet", "origin", revision])
+                            .status()
+                            .map_err(|error| {
+                                miette::miette!(
+                                    "cannot fetch pinned revision for '{dependency_name}': {error}"
+                                )
+                            })?;
+                        if status.success() {
+                            status = Command::new("git")
+                                .arg("-C")
+                                .arg(&destination)
+                                .args(["checkout", "--quiet", "--detach", "FETCH_HEAD"])
+                                .status()
+                                .map_err(|error| miette::miette!("cannot check out fetched revision for '{dependency_name}': {error}"))?;
+                        }
+                    }
+                    if !status.success() {
+                        return Err(miette::miette!(
+                            "installed Git dependency '{dependency_name}' does not match pinned revision {revision}"
+                        ));
+                    }
+                }
+            }
+            pkg::write_dependency_features(&destination, spec)?;
+            active.push(identity);
+            let child_result = install_git_dependency_tree(&destination, active);
+            active.pop();
+            child_result?;
+            continue;
         }
         let temporary = package_dir.join(format!(
             ".alaco-dep-{}-{}",
@@ -721,6 +1103,8 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
                 "Git clone failed for dependency '{dependency_name}' from '{repository}'"
             ));
         }
+
+        pkg::write_dependency_features(&temporary, spec)?;
 
         if let Some(rev) = &spec.rev {
             let checkout = Command::new("git")
@@ -837,7 +1221,7 @@ fn pin_git_dependency_revision(
     for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
         if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            in_dependencies = trimmed == "[dependencies]";
+            in_dependencies = trimmed == "[dependencies]" || trimmed == "[dev-dependencies]";
             continue;
         }
         if !in_dependencies || !trimmed.starts_with(dependency_name) {
@@ -906,17 +1290,22 @@ fn pin_git_dependency_revision(
         return Ok(output.join("\n") + "\n");
     }
     Err(miette::miette!(
-        "dependency '{dependency_name}' was not found in [dependencies] while pinning its Git revision"
+        "dependency '{dependency_name}' was not found in [dependencies] or [dev-dependencies] while pinning its Git revision"
     ))
 }
 
+#[cfg(test)]
 fn insert_dependency(source: &str, declaration: &str) -> String {
+    insert_dependency_in_section(source, "dependencies", declaration)
+}
+
+fn insert_dependency_in_section(source: &str, section: &str, declaration: &str) -> String {
     let lines = source.lines().collect::<Vec<_>>();
     let mut section_start = None;
     let mut section_end = lines.len();
     for (index, line) in lines.iter().enumerate() {
         let trimmed = line.trim();
-        if trimmed == "[dependencies]" {
+        if trimmed == format!("[{section}]") {
             section_start = Some(index);
             section_end = lines.len();
         } else if section_start.is_some() && trimmed.starts_with('[') && trimmed.ends_with(']') {
@@ -939,7 +1328,7 @@ fn insert_dependency(source: &str, declaration: &str) -> String {
         if !source.is_empty() && !source.ends_with('\n') {
             output.push(String::new());
         }
-        output.push("[dependencies]".to_owned());
+        output.push(format!("[{section}]"));
         output.push(declaration.to_owned());
     }
     let mut result = output.join("\n");
@@ -1338,7 +1727,7 @@ fn build(file: &Path, requested_output: Option<&Path>) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn run(file: &Path) -> Result<ExitCode> {
+fn run(file: &Path, args: &[OsString]) -> Result<ExitCode> {
     let source = read_source(file)?;
     let filename = file.display().to_string();
 
@@ -1376,6 +1765,7 @@ fn run(file: &Path) -> Result<ExitCode> {
     let executable = executable_path(&output);
 
     let status = Command::new(&executable)
+        .args(args)
         .status()
         .map_err(|error| miette::miette!("failed to run '{}': {error}", executable.display()));
 
@@ -1408,26 +1798,24 @@ fn read_source(file: &Path) -> Result<String> {
 }
 
 fn manifest_for_source(file: &Path) -> Result<Option<crate::manifest::Manifest>> {
-    let mut directory = file
+    let directory = file
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    loop {
+    for directory in directory.ancestors() {
+        let directory = if directory.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            directory
+        };
         let candidate = directory.join("Alaco.toml");
         if candidate.is_file() {
             let manifest = crate::manifest::Manifest::load(&candidate)?;
             crate::lockfile::verify_if_present(directory, &manifest)?;
             return Ok(Some(manifest));
         }
-        let Some(parent) = directory.parent() else {
-            return Ok(None);
-        };
-        directory = if parent.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            parent
-        };
     }
+    Ok(None)
 }
 
 fn default_output_path(file: &Path) -> PathBuf {
@@ -1517,12 +1905,81 @@ fn format_duration(duration: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        clean_target, create_project_files, default_output_path, discover_tests, format_duration,
-        format_file, init_project, insert_dependency, install_git_dependency_tree,
-        pin_git_dependency_revision, run_test_hook, should_use_color, temporary_output_path,
-        transpile,
+        Cli, clean_target, create_project_files, default_output_path, discover_tests,
+        format_duration, format_file, init_project, insert_dependency, install_git_dependency_tree,
+        manifest_for_source, pin_git_dependency_revision, run_test_hook, should_use_color,
+        temporary_output_path, transpile,
     };
+
+    #[test]
+    fn package_commands_parse_registry_dev_and_git_options() {
+        let cli = super::Cli::try_parse_from([
+            "alaco",
+            "pkg",
+            "add",
+            "https://example.invalid/lib.git",
+            "--dev",
+            "--optional",
+            "--dep-features",
+            "json,serde",
+            "--branch",
+            "main",
+        ])
+        .unwrap();
+        let Some(super::CommandKind::Pkg {
+            command:
+                super::PkgCommand::Add {
+                    dev,
+                    optional,
+                    dep_features,
+                    branch,
+                    ..
+                },
+        }) = cli.command
+        else {
+            panic!("expected pkg add command")
+        };
+        assert!(dev && optional);
+        assert_eq!(dep_features, vec!["json", "serde"]);
+        assert_eq!(branch.as_deref(), Some("main"));
+
+        let cli = super::Cli::try_parse_from(["alaco", "run", "--features", "images", "--offline"])
+            .unwrap();
+        assert_eq!(cli.features, vec!["images"]);
+        assert!(cli.offline);
+    }
+    use clap::Parser;
     use std::{fs, path::Path, time::Duration};
+
+    #[test]
+    fn run_parses_arguments_after_double_dash() {
+        let cli = Cli::try_parse_from([
+            "alaco",
+            "run",
+            "examples/main.aco",
+            "--",
+            "--verbose",
+            "hello world",
+            "-x",
+        ])
+        .unwrap();
+
+        let Some(super::CommandKind::Run { file, args }) = cli.command else {
+            panic!("expected the run command");
+        };
+
+        assert_eq!(file.as_deref(), Some(Path::new("examples/main.aco")));
+        assert_eq!(args, ["--verbose", "hello world", "-x"]);
+    }
+
+    #[test]
+    fn manifest_lookup_terminates_for_relative_files_without_a_manifest() {
+        assert!(
+            manifest_for_source(Path::new("examples/hello_five_times.aco"))
+                .unwrap()
+                .is_none()
+        );
+    }
 
     #[test]
     fn dependency_insertion_preserves_existing_manifest_sections() {
@@ -1872,7 +2329,7 @@ mod tests {
         fs::write(target.join("artifact"), "generated").unwrap();
         fs::write(root.join("keep.txt"), "keep").unwrap();
 
-        clean_target(&target).unwrap();
+        let _ = clean_target(&target).unwrap();
 
         assert!(!target.exists());
         assert_eq!(fs::read_to_string(root.join("keep.txt")).unwrap(), "keep");

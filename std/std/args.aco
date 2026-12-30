@@ -35,3 +35,32 @@ function option(name: string, fallback: string): string {
     __builtin_args_register_option(name);
     return __builtin_args_option(name, fallback);
 }
+
+function option_int(name: string, fallback: int): int {
+    __builtin_args_register_option(name);
+    return __builtin_args_option_int(name, fallback);
+}
+
+function option_float(name: string, fallback: float): float {
+    __builtin_args_register_option(name);
+    return __builtin_args_option_float(name, fallback);
+}
+
+function option_bool(name: string, fallback: bool): bool {
+    __builtin_args_register_bool_option(name);
+    return __builtin_args_option_bool(name, fallback);
+}
+
+// Register descriptive metadata before calling help().
+function describe_option(name: string, value_name: string, description: string) {
+    __builtin_args_describe_option(name, value_name, description);
+}
+
+function describe_argument(name: string, description: string) {
+    __builtin_args_describe_argument(name, description);
+}
+
+// Prints help and exits successfully when -h or --help is present.
+function help(program: string, description: string) {
+    __builtin_args_help(program, description);
+}

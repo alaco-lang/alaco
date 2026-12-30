@@ -49,6 +49,9 @@ const __alaco_path = require('node:path');
 const __alaco_child_process = require('node:child_process');
 const __alaco_args = process.argv.slice(2);
 const __alaco_value_options = new Set();
+const __alaco_bool_options = new Set();
+const __alaco_help_options = [];
+const __alaco_help_arguments = [];
 function __builtin_fs_read_text(path) { try { return __alaco_fs.readFileSync(path, 'utf8'); } catch { return ''; } }
 function __builtin_fs_file_size(path) { try { return __alaco_fs.statSync(path).size; } catch { return -1; } }
 function __builtin_fs_copy(source, destination) { try { __alaco_fs.copyFileSync(source, destination); return true; } catch { return false; } }
@@ -61,11 +64,18 @@ function __builtin_env_has(name) { return Object.prototype.hasOwnProperty.call(p
 function __builtin_env_set(name, value) { if (!name || name.includes('=')) return false; process.env[name] = value; return true; }
 function __builtin_env_current_dir() { try { return process.cwd(); } catch { return ''; } }
 function __builtin_args_register_option(name) { __alaco_value_options.add(name); }
+function __builtin_args_register_bool_option(name) { __alaco_bool_options.add(name); __alaco_value_options.delete(name); }
 function __builtin_args_count() { return __alaco_args.length; }
 function __builtin_args_get(index) { return Number.isInteger(index) && index >= 0 ? (__alaco_args[index] ?? '') : ''; }
 function __builtin_args_has_option(name) { return __alaco_args.some(a => a === name || a.startsWith(name + '=')); }
-function __builtin_args_option(name, fallback) { for (let i = 0; i < __alaco_args.length; i++) { const a = __alaco_args[i]; if (a.startsWith(name + '=')) return a.slice(name.length + 1); if (a === name) return i + 1 < __alaco_args.length && !__alaco_args[i + 1].startsWith('-') ? __alaco_args[i + 1] : fallback; } return fallback; }
-function __alaco_positional() { const out = []; let options = true; for (let i = 0; i < __alaco_args.length; i++) { const a = __alaco_args[i]; if (options && a === '--') { options = false; continue; } if (options && a.length > 1 && a[0] === '-') { if (__alaco_value_options.has(a) && !a.includes('=') && i + 1 < __alaco_args.length) i++; continue; } out.push(a); } return out; }
+function __builtin_args_option(name, fallback) { for (let i = 0; i < __alaco_args.length; i++) { const a = __alaco_args[i]; if (a.startsWith(name + '=')) return a.slice(name.length + 1); if (a === name) { const next = __alaco_args[i + 1]; if (next === undefined || next === '--' || __alaco_value_options.has(next) || (next.startsWith('-') && !Number.isFinite(Number(next)))) return fallback; return next; } } return fallback; }
+function __builtin_args_option_int(name, fallback) { const value = __builtin_args_option(name, ''); return /^[-+]?\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : fallback; }
+function __builtin_args_option_float(name, fallback) { const value = __builtin_args_option(name, ''); return value !== '' && Number.isFinite(Number(value)) ? Number(value) : fallback; }
+function __builtin_args_option_bool(name, fallback) { const truthy = ['true', '1', 'yes', 'on']; const falsy = ['false', '0', 'no', 'off']; for (let i = 0; i < __alaco_args.length; i++) { const arg = __alaco_args[i]; let value; if (arg.startsWith(name + '=')) value = arg.slice(name.length + 1).toLowerCase(); else if (arg === name) { value = 'true'; const next = __alaco_args[i + 1]?.toLowerCase(); if (truthy.includes(next) || falsy.includes(next)) value = next; } else continue; if (truthy.includes(value)) return true; if (falsy.includes(value)) return false; return fallback; } return fallback; }
+function __builtin_args_describe_option(name, value, description) { if (value) __builtin_args_register_option(name); const old = __alaco_help_options.findIndex(item => item.name === name); const item = {name, value, description}; if (old < 0) __alaco_help_options.push(item); else __alaco_help_options[old] = item; }
+function __builtin_args_describe_argument(name, description) { __alaco_help_arguments.push({name, description}); }
+function __builtin_args_help(program, description) { if (!__alaco_args.includes('-h') && !__alaco_args.includes('--help')) return; const enabled = !process.env.NO_COLOR && (process.env.FORCE_COLOR !== undefined ? process.env.FORCE_COLOR !== '0' : process.env.TERM !== 'dumb' && Boolean(process.stdout.isTTY)); const c = code => enabled ? `\x1b[${code}m` : ''; const reset = c('0'); console.log(c('1;36') + 'Usage:' + reset + ' ' + program + (__alaco_help_options.length ? ' [options]' : '') + __alaco_help_arguments.map(a => ' <' + c('33') + a.name + reset + '>').join('')); if (description) console.log('\n' + description); console.log('\n' + c('1;36') + 'Options:' + reset); for (const item of __alaco_help_options) console.log('  ' + c('32') + item.name + reset + (item.value ? ' <' + c('33') + item.value + reset + '>' : '') + '\t' + item.description); console.log('  ' + c('32') + '-h, --help' + reset + '\tShow this help message'); if (__alaco_help_arguments.length) { console.log('\n' + c('1;36') + 'Arguments:' + reset); for (const item of __alaco_help_arguments) console.log('  ' + c('33') + item.name + reset + '\t' + item.description); } process.exit(0); }
+function __alaco_positional() { const out = []; let options = true; for (let i = 0; i < __alaco_args.length; i++) { const a = __alaco_args[i]; if (options && a === '--') { options = false; continue; } if (options && a.length > 1 && a[0] === '-') { if (__alaco_value_options.has(a) && !a.includes('=') && i + 1 < __alaco_args.length) i++; else if (__alaco_bool_options.has(a) && !a.includes('=') && i + 1 < __alaco_args.length && ['true', 'false', '1', '0', 'yes', 'no', 'on', 'off'].includes(__alaco_args[i + 1].toLowerCase())) i++; continue; } out.push(a); } return out; }
 function __builtin_args_positional_count() { return __alaco_positional().length; }
 function __builtin_args_positional(index) { return __alaco_positional()[index] ?? ''; }
 function __builtin_path_join(left, right) { return __alaco_path.normalize(__alaco_path.join(left, right)); }

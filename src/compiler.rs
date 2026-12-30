@@ -105,7 +105,6 @@ impl Compiler {
         }
         validate_build_target(&config.target)?;
         validate_build_flags(&config.flags)?;
-        let cpp = Self::compile_with_source_map(source, filename, config.source_map)?;
         let compiler_version = Command::new(&config.compiler)
             .arg("--version")
             .output()
@@ -124,20 +123,27 @@ impl Compiler {
             String::from_utf8_lossy(&compiler_version.stdout),
             String::from_utf8_lossy(&compiler_version.stderr)
         );
-        let cache_key = build_cache_key(source, filename, &cpp, config, &compiler_identity);
+        // Compute the key from source inputs before parsing or semantic analysis.
+        // An unchanged build can therefore reuse its complete native artifact
+        // without running any of the Alaco frontend stages.
+        let cache_key = build_cache_key(source, filename, config, &compiler_identity);
         let cache_dir = output
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join(".alaco-cache");
         let cached_output = cache_dir.join(format!("{cache_key}{}", executable_suffix()));
-        if config.cache && cached_output.is_file() {
+        let cached_cpp = cache_dir.join(format!("{cache_key}.cpp"));
+        if config.cache && cached_output.is_file() && cached_cpp.is_file() {
             fs::copy(&cached_output, output).into_diagnostic()?;
             if config.source_map {
+                let cpp = fs::read_to_string(&cached_cpp).into_diagnostic()?;
                 fs::write(append_path_suffix(output, ".cpp"), &cpp).into_diagnostic()?;
                 write_source_map(output, filename, &cpp)?;
             }
             return Ok(());
         }
+
+        let cpp = Self::compile_with_source_map(source, filename, config.source_map)?;
 
         let cpp_path = if config.source_map {
             append_path_suffix(output, ".cpp")
@@ -221,11 +227,17 @@ impl Compiler {
                 cached_output.with_extension(format!("tmp-{}", std::process::id()));
             fs::copy(output, &temporary_cache).into_diagnostic()?;
             fs::rename(&temporary_cache, &cached_output).into_diagnostic()?;
+            let temporary_cpp =
+                cached_cpp.with_extension(format!("cpp-tmp-{}", std::process::id()));
+            fs::write(&temporary_cpp, &cpp).into_diagnostic()?;
+            fs::rename(&temporary_cpp, &cached_cpp).into_diagnostic()?;
         }
-        if !config.source_map {
+        if !config.source_map && !config.cache {
             let _ = fs::remove_file(&cpp_path);
         } else {
-            write_source_map(output, filename, &cpp)?;
+            if config.source_map {
+                write_source_map(output, filename, &cpp)?;
+            }
         }
 
         Ok(())
@@ -435,21 +447,26 @@ fn dependency_for_import(
         let manifest_path = directory.join("Alaco.toml");
         if manifest_path.is_file() {
             let manifest = Manifest::load(&manifest_path)?;
-            if let Some((declared_name, spec)) = manifest
-                .dependencies
+            let mut dependencies = manifest.effective_dependencies();
+            if importing_file.components().any(|component| {
+                matches!(component, std::path::Component::Normal(name) if name == "tests" || name == "test")
+            }) {
+                dependencies.extend(manifest.effective_dev_dependencies());
+            }
+            if let Some((declared_name, spec)) = dependencies
                 .iter()
                 .find(|(name, _)| name.replace('-', "_") == *dependency_name)
             {
                 let root = if let Some(path) = &spec.path {
                     directory.join(path)
-                } else if spec.git.is_some() {
+                } else if spec.git.is_some() || spec.registry.is_some() || spec.version.is_some() {
                     directory
                         .join(".alaco")
                         .join("packages")
                         .join(declared_name.replace('-', "_"))
                 } else {
                     return Err(miette::miette!(
-                        "dependency '{dependency_name}' uses a version-only declaration, but Alaco has no package registry; use `alaco add <git-repository>` or a local `path` dependency"
+                        "dependency '{dependency_name}' is not installed; run `alaco pkg add {dependency_name}`"
                     ));
                 };
                 let root = root.canonicalize().map_err(|error| {
@@ -461,7 +478,7 @@ fn dependency_for_import(
                 let package_manifest_path = root.join("Alaco.toml");
                 if !package_manifest_path.is_file() {
                     return Err(miette::miette!(
-                        "dependency '{dependency_name}' is declared in '{}' but is not installed at '{}'; run `alaco add <git-repository>` again",
+                        "dependency '{dependency_name}' is declared in '{}' but is not installed at '{}'; run `alaco pkg add {dependency_name}`",
                         manifest_path.display(),
                         root.display()
                     ));
@@ -541,7 +558,6 @@ fn resolve_executable(name: &str) -> PathBuf {
 fn build_cache_key(
     source: &str,
     filename: &str,
-    cpp: &str,
     config: &BuildConfig,
     compiler_identity: &str,
 ) -> String {
@@ -562,30 +578,44 @@ fn build_cache_key(
         hash_b = hash_b.wrapping_mul(0x100000001e7);
     };
     feed(env!("CARGO_PKG_VERSION").as_bytes());
-    // Link behavior and cache policy live in this module; include its source
-    // so development builds invalidate cached executables even before the
-    // package version changes.
+    // Include the complete native frontend/backend implementation so a
+    // compiler change invalidates artifacts even before the package version
+    // changes.
     feed(include_bytes!("compiler.rs"));
+    feed(include_bytes!("analyzer.rs"));
+    feed(include_bytes!("ast.rs"));
+    feed(include_bytes!("features.rs"));
+    feed(include_bytes!("ir.rs"));
+    feed(include_bytes!("ir_validate.rs"));
+    feed(include_bytes!("language.rs"));
+    feed(include_bytes!("lexer.rs"));
+    feed(include_bytes!("optimizer.rs"));
+    feed(include_bytes!("parser.rs"));
+    feed(include_bytes!("stdlib.rs"));
+    feed(include_bytes!("token.rs"));
+    feed(include_bytes!("manifest.rs"));
+    feed(include_bytes!("lockfile.rs"));
+    feed(include_bytes!("error.rs"));
+    feed(include_bytes!("codegen/mod.rs"));
+    feed(include_bytes!("codegen/cpp.rs"));
+    feed(include_bytes!("../Cargo.toml"));
+    feed(include_bytes!("../Cargo.lock"));
     feed(std::env::consts::OS.as_bytes());
     feed(std::env::consts::ARCH.as_bytes());
     feed(source.as_bytes());
     feed(filename.as_bytes());
-    feed(cpp.as_bytes());
     feed(compiler_identity.as_bytes());
     feed(config.target.as_bytes());
     feed(config.backend.as_bytes());
+    feed(&[u8::from(config.source_map)]);
     for flag in &config.flags {
         feed(flag.as_bytes());
     }
 
-    // Hash all Alaco files beneath the source directory and standard library.
-    // This conservative dependency set guarantees imported module changes
-    // invalidate the cache even before precise dependency tracking exists.
-    let mut files = Vec::new();
-    if let Some(parent) = Path::new(filename).parent() {
-        collect_aco_files(parent, &mut files);
-    }
-    collect_aco_files(Stdlib::new().root(), &mut files);
+    // Hash project sources, installed packages, path dependencies, and the
+    // standard library. This is deliberately conservative: adding, editing,
+    // or deleting an Alaco source file invalidates the affected package cache.
+    let mut files = collect_build_inputs(filename);
     files.sort();
     files.dedup();
     for path in files {
@@ -595,6 +625,56 @@ fn build_cache_key(
         }
     }
     format!("{hash_a:016x}{hash_b:016x}")
+}
+
+fn collect_build_inputs(filename: &str) -> Vec<PathBuf> {
+    let source_path = Path::new(filename);
+    let source_parent = source_path.parent().unwrap_or_else(|| Path::new("."));
+    let package_root = source_parent
+        .ancestors()
+        .find(|directory| directory.join("Alaco.toml").is_file())
+        .unwrap_or(source_parent);
+
+    let mut package_roots = vec![package_root.to_path_buf()];
+    let mut visited = HashSet::new();
+    let mut files = Vec::new();
+    while let Some(root) = package_roots.pop() {
+        let root = fs::canonicalize(&root).unwrap_or(root);
+        if !visited.insert(root.clone()) {
+            continue;
+        }
+
+        collect_aco_files(&root, &mut files);
+        for metadata in ["Alaco.toml", "Alaco.lock"] {
+            let path = root.join(metadata);
+            if path.is_file() {
+                files.push(path);
+            }
+        }
+
+        let packages = root.join(".alaco/packages");
+        if packages.is_dir() {
+            collect_aco_files(&packages, &mut files);
+            if let Ok(entries) = fs::read_dir(&packages) {
+                for entry in entries.flatten().filter(|entry| entry.path().is_dir()) {
+                    package_roots.push(entry.path());
+                }
+            }
+        }
+
+        if let Ok(manifest) = Manifest::load(&root.join("Alaco.toml")) {
+            for dependency in manifest.effective_dependencies().values() {
+                if let Some(path) = &dependency.path {
+                    package_roots.push(root.join(path));
+                }
+            }
+        }
+    }
+
+    collect_aco_files(Stdlib::new().root(), &mut files);
+    files.sort();
+    files.dedup();
+    files
 }
 
 fn validate_build_target(target: &str) -> Result<()> {
@@ -986,6 +1066,71 @@ mod tests {
         assert!(cpp.contains("#include <sstream>"), "{cpp}");
         assert!(cpp.contains("_alaco_interp << name"), "{cpp}");
         assert!(cpp.contains("_alaco_interp << count"), "{cpp}");
+    }
+
+    #[test]
+    fn watch_blocks_ignore_variables_declared_inside_their_body() {
+        fn assert_totals(output: &[u8]) {
+            let totals = String::from_utf8_lossy(output)
+                .lines()
+                .map(|line| {
+                    line.strip_prefix("Total updated: ")
+                        .expect("watch output should include its label")
+                        .parse::<f64>()
+                        .expect("watch output should contain a number")
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(totals.len(), 2);
+            assert!((totals[0] - 12.6).abs() < 1e-9, "{:?}", totals);
+            assert!((totals[1] - 12.96).abs() < 1e-9, "{:?}", totals);
+        }
+
+        let source = r#"
+            fn main() {
+                var price = 10;
+                var tax_rate = 0.05;
+
+                watch {
+                    let total = price * (1 + tax_rate);
+                    println("Total updated: ${total}");
+                }
+
+                price = 12;
+                tax_rate = 0.08;
+            }
+        "#;
+
+        let native_path =
+            std::env::temp_dir().join(format!("alaco_watch_locals_native_{}", std::process::id()));
+        Compiler::build(source, "watch_locals.aco", &native_path)
+            .expect("watch-local variables must not become external dependencies");
+        let native = Command::new(&native_path)
+            .output()
+            .expect("native watch example should run");
+        let _ = std::fs::remove_file(&native_path);
+        assert!(
+            native.status.success(),
+            "{}",
+            String::from_utf8_lossy(&native.stderr)
+        );
+        assert_totals(&native.stdout);
+
+        let javascript = Compiler::transpile_javascript(source, "watch_locals.aco")
+            .expect("watch-local variables must transpile");
+        let javascript_path =
+            std::env::temp_dir().join(format!("alaco_watch_locals_{}.js", std::process::id()));
+        std::fs::write(&javascript_path, javascript).expect("write generated JavaScript");
+        let output = Command::new("node")
+            .arg(&javascript_path)
+            .output()
+            .expect("Node.js should run generated watch JavaScript");
+        let _ = std::fs::remove_file(javascript_path);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_totals(&output.stdout);
     }
 
     #[test]
@@ -1619,7 +1764,6 @@ function main() {
         let output = std::process::Command::new(&output_path)
             .output()
             .expect("generated enum program should run");
-        let _ = std::fs::remove_file(&output_path);
         assert!(output.status.success());
         assert_eq!(String::from_utf8_lossy(&output.stdout), "west\n");
     }
@@ -1947,6 +2091,145 @@ function main() {
             String::from_utf8_lossy(&javascript_output.stdout),
             "5\ntrue\ntrue\nresult.txt\n2\ninput.txt\ntail.txt\n\n"
         );
+    }
+
+    #[test]
+    fn command_line_parser_supports_typed_options_and_negative_values() {
+        let source = r#"
+            import std.args;
+
+            fn main() {
+                println(args.option_int("--count", 7));
+                println(args.option_float("--ratio", 2.5));
+                println(args.option_bool("--enabled", false));
+                println(args.option_bool("--disabled", true));
+                println(args.option_bool("--explicit-false", true));
+                println(args.option_int("--invalid", 99));
+                println(args.option("--missing", "fallback"));
+                println(args.positional_count());
+                println(args.positional(0));
+            }
+        "#;
+        let arguments = [
+            "--count",
+            "-42",
+            "--ratio=-1.25",
+            "--enabled",
+            "--disabled",
+            "--explicit-false=false",
+            "--invalid=not-a-number",
+            "--unknown",
+            "input.txt",
+        ];
+        let expected = "-42\n-1.25\ntrue\ntrue\nfalse\n99\nfallback\n1\ninput.txt\n";
+
+        let output_path = std::env::temp_dir().join(format!(
+            "alaco_args_typed_integration_{}",
+            std::process::id()
+        ));
+        Compiler::build(source, "args_typed_integration_test.aco", &output_path)
+            .expect("typed args standard library should compile to C++");
+        let output = std::process::Command::new(&output_path)
+            .args(arguments)
+            .output()
+            .expect("generated executable should run");
+        let _ = std::fs::remove_file(&output_path);
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+
+        let javascript = Compiler::transpile_javascript(source, "args_typed_integration_test.aco")
+            .expect("typed args standard library should transpile to JavaScript");
+        let javascript_path = std::env::temp_dir().join(format!(
+            "alaco_args_typed_integration_{}.js",
+            std::process::id()
+        ));
+        std::fs::write(&javascript_path, javascript).expect("write generated JavaScript");
+        let javascript_output = std::process::Command::new("node")
+            .arg(&javascript_path)
+            .args(arguments)
+            .output()
+            .expect("Node.js should run the generated args test");
+        let _ = std::fs::remove_file(&javascript_path);
+        assert!(
+            javascript_output.status.success(),
+            "JavaScript failed:\n{}",
+            String::from_utf8_lossy(&javascript_output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&javascript_output.stdout), expected);
+    }
+
+    #[test]
+    fn command_line_help_is_rendered_on_both_backends() {
+        let source = r#"
+            import std.args;
+
+            fn main() {
+                args.describe_option("--output", "FILE", "Write output to FILE.");
+                args.describe_option("--verbose", "", "Show detailed output.");
+                args.describe_argument("INPUT", "Input file to process.");
+                args.help("demo", "A small example application.");
+                println("running");
+            }
+        "#;
+        let expected = "Usage: demo [options] <INPUT>\n\nA small example application.\n\nOptions:\n  --output <FILE>\tWrite output to FILE.\n  --verbose\tShow detailed output.\n  -h, --help\tShow this help message\n\nArguments:\n  INPUT\tInput file to process.\n";
+
+        let output_path = std::env::temp_dir().join(format!(
+            "alaco_args_help_integration_{}",
+            std::process::id()
+        ));
+        Compiler::build(source, "args_help_integration_test.aco", &output_path)
+            .expect("args help should compile to C++");
+        let output = std::process::Command::new(&output_path)
+            .arg("--help")
+            .output()
+            .expect("generated executable should run");
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+
+        let colored_output = std::process::Command::new(&output_path)
+            .arg("--help")
+            .env_remove("NO_COLOR")
+            .env("FORCE_COLOR", "1")
+            .output()
+            .expect("generated executable should render forced-color help");
+        assert!(colored_output.status.success());
+        let colored_stdout = String::from_utf8_lossy(&colored_output.stdout);
+        assert!(
+            colored_stdout.contains("\x1b[1;36mUsage:\x1b[0m"),
+            "{colored_stdout:?}"
+        );
+        assert!(colored_stdout.contains("\x1b[32m--output\x1b[0m"));
+        assert!(colored_stdout.contains("\x1b[33mFILE\x1b[0m"));
+        let _ = std::fs::remove_file(&output_path);
+
+        let javascript = Compiler::transpile_javascript(source, "args_help_integration_test.aco")
+            .expect("args help should transpile to JavaScript");
+        let javascript_path = std::env::temp_dir().join(format!(
+            "alaco_args_help_integration_{}.js",
+            std::process::id()
+        ));
+        std::fs::write(&javascript_path, javascript).expect("write generated JavaScript");
+        let javascript_output = std::process::Command::new("node")
+            .arg(&javascript_path)
+            .arg("-h")
+            .output()
+            .expect("Node.js should run generated help");
+        assert!(javascript_output.status.success());
+        assert_eq!(String::from_utf8_lossy(&javascript_output.stdout), expected);
+
+        let colored_javascript_output = std::process::Command::new("node")
+            .arg(&javascript_path)
+            .arg("--help")
+            .env_remove("NO_COLOR")
+            .env("FORCE_COLOR", "1")
+            .output()
+            .expect("Node.js should render forced-color help");
+        assert!(colored_javascript_output.status.success());
+        let colored_javascript_stdout = String::from_utf8_lossy(&colored_javascript_output.stdout);
+        assert!(colored_javascript_stdout.contains("\x1b[1;36mUsage:\x1b[0m"));
+        assert!(colored_javascript_stdout.contains("\x1b[32m--output\x1b[0m"));
+        assert!(colored_javascript_stdout.contains("\x1b[33mFILE\x1b[0m"));
+        let _ = std::fs::remove_file(&javascript_path);
     }
 
     #[test]
@@ -2515,50 +2798,25 @@ function main() {
     #[test]
     fn cache_key_changes_when_source_changes() {
         let config = BuildConfig::default();
-        let key = build_cache_key(
-            "fn main() {}",
-            "cache_key.aco",
-            "int main() {}",
-            &config,
-            "clang 1",
-        );
-        let changed = build_cache_key(
-            "fn main() { }",
-            "cache_key.aco",
-            "int main() {}",
-            &config,
-            "clang 1",
-        );
+        let key = build_cache_key("fn main() {}", "cache_key.aco", &config, "clang 1");
+        let changed = build_cache_key("fn main() { }", "cache_key.aco", &config, "clang 1");
         assert_ne!(key, changed);
     }
 
     #[test]
     fn cache_key_changes_when_target_or_compiler_changes() {
         let config = BuildConfig::default();
-        let key = build_cache_key(
-            "source",
-            "cache_key.aco",
-            "cpp",
-            &config,
-            "clang identity A",
-        );
+        let key = build_cache_key("source", "cache_key.aco", &config, "clang identity A");
 
         let mut target_config = config.clone();
         target_config.target = "aarch64-unknown-linux-gnu".to_owned();
         let target_key = build_cache_key(
             "source",
             "cache_key.aco",
-            "cpp",
             &target_config,
             "clang identity A",
         );
-        let compiler_key = build_cache_key(
-            "source",
-            "cache_key.aco",
-            "cpp",
-            &config,
-            "clang identity B",
-        );
+        let compiler_key = build_cache_key("source", "cache_key.aco", &config, "clang identity B");
 
         assert_ne!(key, target_key, "target triple must invalidate the cache");
         assert_ne!(
@@ -2570,13 +2828,72 @@ function main() {
     #[test]
     fn cache_key_changes_when_compiler_options_change() {
         let config = BuildConfig::default();
-        let key = build_cache_key("source", "cache_key.aco", "cpp", &config, "clang identity");
+        let key = build_cache_key("source", "cache_key.aco", &config, "clang identity");
         let mut changed = config;
         changed.flags.push("-O2".to_owned());
         assert_ne!(
             key,
-            build_cache_key("source", "cache_key.aco", "cpp", &changed, "clang identity")
+            build_cache_key("source", "cache_key.aco", &changed, "clang identity")
         );
+    }
+
+    #[test]
+    fn cache_key_tracks_project_modules_and_path_dependencies() {
+        let root =
+            std::env::temp_dir().join(format!("alaco_incremental_inputs_{}", std::process::id()));
+        let project = root.join("project");
+        let dependency = root.join("shared");
+        std::fs::create_dir_all(project.join("src")).expect("create project source directory");
+        std::fs::create_dir_all(dependency.join("src"))
+            .expect("create path dependency source directory");
+        std::fs::write(
+            project.join("Alaco.toml"),
+            "[package]\nname='app'\nversion='0.1.0'\n[dependencies]\nshared={path='../shared'}\n",
+        )
+        .expect("write project manifest");
+        std::fs::write(
+            dependency.join("Alaco.toml"),
+            "[package]\nname='shared'\nversion='0.1.0'\n",
+        )
+        .expect("write dependency manifest");
+        let entry = project.join("src/main.aco");
+        std::fs::write(&entry, "import shared; fn main() {}").expect("write entry source");
+        let module = dependency.join("src/lib.aco");
+        std::fs::write(&module, "fn answer() -> Int { return 1; }")
+            .expect("write dependency module");
+
+        let config = BuildConfig::default();
+        let key = build_cache_key(
+            "import shared; fn main() {}",
+            &entry.to_string_lossy(),
+            &config,
+            "clang identity",
+        );
+        std::fs::write(&module, "fn answer() -> Int { return 2; }")
+            .expect("update dependency module");
+        let changed = build_cache_key(
+            "import shared; fn main() {}",
+            &entry.to_string_lossy(),
+            &config,
+            "clang identity",
+        );
+        assert_ne!(
+            key, changed,
+            "path dependency edits must invalidate the cache"
+        );
+
+        std::fs::remove_file(&module).expect("remove dependency module");
+        let deleted = build_cache_key(
+            "import shared; fn main() {}",
+            &entry.to_string_lossy(),
+            &config,
+            "clang identity",
+        );
+        assert_ne!(
+            changed, deleted,
+            "deleted source files must invalidate the cache"
+        );
+        std::fs::remove_dir_all(root).expect("clean incremental input test directory");
     }
 
     #[cfg(unix)]
@@ -2603,6 +2920,7 @@ function main() {
         let config = BuildConfig {
             compiler: wrapper.to_string_lossy().into_owned(),
             cache: true,
+            source_map: true,
             ..BuildConfig::default()
         };
         let source = "fn main() { println(\"cached\"); }";
@@ -2633,6 +2951,8 @@ function main() {
             .expect("cached executable should run");
         assert!(run.status.success());
         assert_eq!(String::from_utf8_lossy(&run.stdout), "cached\n");
+        assert!(append_path_suffix(&second_output, ".cpp").is_file());
+        assert!(append_path_suffix(&second_output, ".cpp.map.json").is_file());
         std::fs::remove_dir_all(root).expect("clean cache test directory");
     }
 

@@ -507,9 +507,44 @@ impl<'a> Analyzer<'a> {
                     Type::Void,
                 ),
                 (
+                    "__builtin_args_register_bool_option",
+                    vec![Type::String],
+                    Type::Void,
+                ),
+                (
                     "__builtin_args_option",
                     vec![Type::String, Type::String],
                     Type::String,
+                ),
+                (
+                    "__builtin_args_option_int",
+                    vec![Type::String, Type::Int],
+                    Type::Int,
+                ),
+                (
+                    "__builtin_args_option_float",
+                    vec![Type::String, Type::Float],
+                    Type::Float,
+                ),
+                (
+                    "__builtin_args_option_bool",
+                    vec![Type::String, Type::Bool],
+                    Type::Bool,
+                ),
+                (
+                    "__builtin_args_describe_option",
+                    vec![Type::String, Type::String, Type::String],
+                    Type::Void,
+                ),
+                (
+                    "__builtin_args_describe_argument",
+                    vec![Type::String, Type::String],
+                    Type::Void,
+                ),
+                (
+                    "__builtin_args_help",
+                    vec![Type::String, Type::String],
+                    Type::Void,
                 ),
                 (
                     "__builtin_path_join",

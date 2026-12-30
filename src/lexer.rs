@@ -245,6 +245,7 @@ impl<'a> Lexer<'a> {
                 'n' => result.push('\n'),
                 'r' => result.push('\r'),
                 't' => result.push('\t'),
+                'e' => result.push('\u{001b}'),
                 '\\' => result.push('\\'),
                 '"' => result.push('"'),
                 '0' => result.push('\0'),

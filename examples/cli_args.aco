@@ -1,19 +1,46 @@
 import std.args;
 
 function main() {
-    if args.has_flag("--help") {
-        println("Usage: cli_args [--name VALUE] [--verbose] FILE...");
-        return;
-    }
+    args.describe_option("--name", "NAME", "Name to greet (default: world).");
+    args.describe_option("--repeat", "COUNT", "Number of times to repeat the greeting (default: 1).");
+    args.describe_option("--color", "", "Enable colored output.");
+    args.describe_option("--verbose", "", "Show additional details.");
+    args.describe_argument("FILE", "A file to process; may be supplied more than once.");
+    args.help("cli_args", "Demonstrates command-line options, flags, and positional arguments.");
 
     let name = args.option("--name", "world");
-    println("Hello, " + name + "!");
-    println("Verbose:");
+    let repetitions = args.option_int("--repeat", 1);
+    let color = args.option_bool("--color", false);
+    loop (repeat repetitions) {
+        if color {
+            println("\e[32mHello, " + name + "!\e[0m");
+        } else {
+            println("Hello, " + name + "!");
+        }
+    }
+    if color {
+        println("\e[36mColor:\e[0m");
+    } else {
+        println("Color:");
+    }
+    println(color);
+    if color {
+        println("\e[36mVerbose:\e[0m");
+    } else {
+        println("Verbose:");
+    }
     println(args.has_flag("--verbose"));
-    println("Arguments:");
+    if color {
+        println("\e[36mArguments:\e[0m");
+    } else {
+        println("Arguments:");
+    }
     println(args.count());
-    println("Positional files:");
-    println(args.positional_count());
+    if color {
+        println("\e[36mPositional files:\e[0m");
+    } else {
+        println("Positional files:");
+    }
 
     var index = 0;
     loop (repeat args.positional_count()) {
