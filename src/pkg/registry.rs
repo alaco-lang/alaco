@@ -32,7 +32,8 @@ struct Config {
 
 pub fn search(query: &str) -> Result<()> {
     if std::env::var_os("ALACO_OFFLINE").is_some() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            20035,
             "offline mode: package search requires a registry request"
         ));
     }
@@ -79,7 +80,8 @@ pub fn search(query: &str) -> Result<()> {
             .get("packages")
             .and_then(serde_json::Value::as_array)
             .ok_or_else(|| {
-                miette::miette!(
+                crate::aco_error!(
+                    20082,
                     "registry '{}' returned an invalid search response",
                     registry.name
                 )
@@ -109,7 +111,8 @@ pub fn search(query: &str) -> Result<()> {
 
 pub fn info(name: &str, version: Option<&str>) -> Result<()> {
     if std::env::var_os("ALACO_OFFLINE").is_some() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            20112,
             "offline mode: package info requires a registry request"
         ));
     }
@@ -130,14 +133,15 @@ pub fn info(name: &str, version: Option<&str>) -> Result<()> {
     let token = token_for(&registry)?;
     let data = response_data(get_json(&endpoint, token.as_deref())?)?;
     let formatted = serde_json::to_string_pretty(&data)
-        .map_err(|error| miette::miette!("cannot format registry metadata: {error}"))?;
+        .map_err(|error| crate::aco_error!(20133, "cannot format registry metadata: {error}"))?;
     println!("{formatted}");
     Ok(())
 }
 
 pub fn login() -> Result<()> {
     if std::env::var_os("ALACO_OFFLINE").is_some() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            20140,
             "offline mode: registry login requires a network request"
         ));
     }
@@ -148,7 +152,7 @@ pub fn login() -> Result<()> {
         read_hidden_token()?
     };
     if token.trim().is_empty() {
-        return Err(miette::miette!("registry token must not be empty"));
+        return Err(crate::aco_error!(20151, "registry token must not be empty"));
     }
     let response = get_json(&format!("{}/whoami", registry.url), Some(&token))?;
     let data = response_data(response)?;
@@ -163,13 +167,14 @@ pub fn login() -> Result<()> {
 
 pub fn owner_action(action: super::OwnerCommand) -> Result<()> {
     if std::env::var_os("ALACO_OFFLINE").is_some() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            20166,
             "offline mode: registry owner management requires a network request"
         ));
     }
     let registry = default_registry()?;
     let token = token_for(&registry)?
-        .ok_or_else(|| miette::miette!("not logged in; run `alaco pkg login`"))?;
+        .ok_or_else(|| crate::aco_error!(20172, "not logged in; run `alaco pkg login`"))?;
     match action {
         super::OwnerCommand::List { package } => {
             let data = response_data(get_json(
@@ -179,7 +184,9 @@ pub fn owner_action(action: super::OwnerCommand) -> Result<()> {
             let owners = data
                 .get("owners")
                 .and_then(serde_json::Value::as_array)
-                .ok_or_else(|| miette::miette!("registry returned an invalid owner list"))?;
+                .ok_or_else(|| {
+                    crate::aco_error!(20182, "registry returned an invalid owner list")
+                })?;
             for owner in owners {
                 println!("{}", owner.as_str().unwrap_or("<invalid>"));
             }
@@ -214,15 +221,16 @@ pub fn owner_action(action: super::OwnerCommand) -> Result<()> {
 
 pub fn publish() -> Result<()> {
     if std::env::var_os("ALACO_OFFLINE").is_some() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            20217,
             "offline mode: package publishing requires a network request"
         ));
     }
     let registry = default_registry()?;
     let token = token_for(&registry)?
-        .ok_or_else(|| miette::miette!("not logged in; run `alaco pkg login`"))?;
+        .ok_or_else(|| crate::aco_error!(20223, "not logged in; run `alaco pkg login`"))?;
     let root = std::env::current_dir()
-        .map_err(|error| miette::miette!("cannot determine current directory: {error}"))?;
+        .map_err(|error| crate::aco_error!(20225, "cannot determine current directory: {error}"))?;
     let manifest = Manifest::load(&root.join("Alaco.toml"))?;
     let archive_path = create_source_archive(&root, &manifest.name, &manifest.version)?;
     let checksum = sha256_file(&archive_path)?;
@@ -251,10 +259,11 @@ pub fn publish() -> Result<()> {
         .arg(format!("@{}", archive_path.display()))
         .arg(url)
         .output()
-        .map_err(|error| miette::miette!("cannot run curl to publish package: {error}"))?;
+        .map_err(|error| crate::aco_error!(20254, "cannot run curl to publish package: {error}"))?;
     let _ = fs::remove_file(&archive_path);
     if !output.status.success() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            20257,
             "registry rejected package publication: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         ));
@@ -281,15 +290,24 @@ pub fn install_dependency(
     let version = release
         .get("version")
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| miette::miette!("registry release metadata for '{name}' has no version"))?;
+        .ok_or_else(|| {
+            crate::aco_error!(
+                20285,
+                "registry release metadata for '{name}' has no version"
+            )
+        })?;
     let checksum = release
         .get("sha256")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| {
-            miette::miette!("registry release metadata for '{name}' has no SHA-256 checksum")
+            crate::aco_error!(
+                20291,
+                "registry release metadata for '{name}' has no SHA-256 checksum"
+            )
         })?;
     if checksum.len() != 64 || !checksum.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            20294,
             "registry returned an invalid checksum for '{name}'"
         ));
     }
@@ -297,20 +315,25 @@ pub fn install_dependency(
         .get("download")
         .and_then(serde_json::Value::as_str)
         .ok_or_else(|| {
-            miette::miette!("registry release metadata for '{name}' has no download URL")
+            crate::aco_error!(
+                20302,
+                "registry release metadata for '{name}' has no download URL"
+            )
         })?;
     let download = if download.starts_with("https://") || download.starts_with("http://") {
         download.to_owned()
     } else if download.starts_with('/') {
         format!("{}{download}", registry.url)
     } else {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            20309,
             "registry returned an invalid download URL for '{name}'"
         ));
     };
     let identity = format!("registry:{}:{name}@{version}", registry.name);
     if active.contains(&identity) {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            20315,
             "cyclic package dependency detected: {} -> {name}",
             active.join(" -> ")
         ));
@@ -318,13 +341,15 @@ pub fn install_dependency(
     let cache = cache_root()?.join("archives").join(checksum);
     if !cache.is_file() {
         if std::env::var_os("ALACO_OFFLINE").is_some() {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                20323,
                 "offline mode: package archive for {name} v{version} is not cached"
             ));
         }
         if let Some(parent) = cache.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| miette::miette!("cannot create package cache: {error}"))?;
+            fs::create_dir_all(parent).map_err(|error| {
+                crate::aco_error!(20329, "cannot create package cache: {error}")
+            })?;
         }
         let temporary = cache.with_extension(format!("download-{}", std::process::id()));
         let download_status = Command::new("curl")
@@ -333,22 +358,29 @@ pub fn install_dependency(
             .arg(&temporary)
             .arg(&download)
             .status()
-            .map_err(|error| miette::miette!("cannot download package '{name}': {error}"))?;
+            .map_err(|error| {
+                crate::aco_error!(20338, "cannot download package '{name}': {error}")
+            })?;
         if !download_status.success() {
             let _ = fs::remove_file(&temporary);
-            return Err(miette::miette!("failed to download {name} v{version}"));
+            return Err(crate::aco_error!(
+                20341,
+                "failed to download {name} v{version}"
+            ));
         }
         let actual = sha256_file(&temporary)?;
         if !actual.eq_ignore_ascii_case(checksum) {
             let _ = fs::remove_file(&temporary);
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                20346,
                 "checksum mismatch for {name} v{version}: expected {checksum}, got {actual}"
             ));
         }
         fs::rename(&temporary, &cache)
-            .map_err(|error| miette::miette!("cannot cache package archive: {error}"))?;
+            .map_err(|error| crate::aco_error!(20351, "cannot cache package archive: {error}"))?;
     } else if !sha256_file(&cache)?.eq_ignore_ascii_case(checksum) {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            20353,
             "cached archive for {name} v{version} failed its checksum; run `alaco pkg cache clean`"
         ));
     }
@@ -362,15 +394,16 @@ pub fn install_dependency(
             let metadata_path = destination.join(".alaco-source.json");
             let metadata: serde_json::Value = serde_json::from_slice(
                 &fs::read(&metadata_path).map_err(|error| {
-                    miette::miette!("package '{name}' v{version} is installed from a different source or has missing registry metadata: {error}")
+                    crate::aco_error!(20367, "package '{name}' v{version} is installed from a different source or has missing registry metadata: {error}")
                 })?,
             )
-            .map_err(|error| miette::miette!("invalid installed registry metadata for '{name}': {error}"))?;
+            .map_err(|error| crate::aco_error!(20370, "invalid installed registry metadata for '{name}': {error}"))?;
             if metadata.get("url").and_then(serde_json::Value::as_str)
                 != Some(registry.url.as_str())
                 || metadata.get("sha256").and_then(serde_json::Value::as_str) != Some(checksum)
             {
-                return Err(miette::miette!(
+                return Err(crate::aco_error!(
+                    20375,
                     "package '{name}' v{version} is already installed from a different registry release; remove it before adding this source"
                 ));
             }
@@ -378,7 +411,8 @@ pub fn install_dependency(
             super::write_dependency_features(&destination, spec)?;
             return Ok(destination);
         }
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            20383,
             "package '{name}' is already installed at version {}; run `alaco pkg update {name}`",
             installed.version
         ));
@@ -390,11 +424,15 @@ pub fn install_dependency(
     ));
     if staging.exists() {
         fs::remove_dir_all(&staging).map_err(|error| {
-            miette::miette!("cannot clear stale package staging directory: {error}")
+            crate::aco_error!(
+                20395,
+                "cannot clear stale package staging directory: {error}"
+            )
         })?;
     }
-    fs::create_dir_all(&staging)
-        .map_err(|error| miette::miette!("cannot create package staging directory: {error}"))?;
+    fs::create_dir_all(&staging).map_err(|error| {
+        crate::aco_error!(20399, "cannot create package staging directory: {error}")
+    })?;
     if let Err(error) = unpack_archive(&cache, &staging) {
         let _ = fs::remove_dir_all(&staging);
         return Err(error);
@@ -404,7 +442,8 @@ pub fn install_dependency(
         || package_manifest.version != version
     {
         let _ = fs::remove_dir_all(&staging);
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            20409,
             "registry archive identity does not match requested package {name} v{version}"
         ));
     }
@@ -413,9 +452,11 @@ pub fn install_dependency(
             .parent()
             .expect("package destination has parent"),
     )
-    .map_err(|error| miette::miette!("cannot create package install directory: {error}"))?;
+    .map_err(|error| {
+        crate::aco_error!(20418, "cannot create package install directory: {error}")
+    })?;
     fs::rename(&staging, &destination)
-        .map_err(|error| miette::miette!("cannot install package '{name}': {error}"))?;
+        .map_err(|error| crate::aco_error!(20420, "cannot install package '{name}': {error}"))?;
     if let Err(error) = super::write_dependency_features(&destination, spec) {
         let _ = fs::remove_dir_all(&destination);
         return Err(error);
@@ -433,7 +474,8 @@ pub fn install_dependency(
         serde_json::to_vec_pretty(&source_metadata).expect("source metadata serializes"),
     ) {
         let _ = fs::remove_dir_all(&destination);
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            20438,
             "cannot write installed package metadata: {error}"
         ));
     }
@@ -456,7 +498,8 @@ pub fn stage_update_dependency(
         .join(".alaco/packages")
         .join(name.replace('-', "_"));
     if !destination.exists() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            20461,
             "registry dependency '{name}' is not installed"
         ));
     }
@@ -466,11 +509,15 @@ pub fn stage_update_dependency(
         std::process::id()
     ));
     if backup.exists() {
-        fs::remove_dir_all(&backup)
-            .map_err(|error| miette::miette!("cannot clear stale package backup: {error}"))?;
+        fs::remove_dir_all(&backup).map_err(|error| {
+            crate::aco_error!(20472, "cannot clear stale package backup: {error}")
+        })?;
     }
     fs::rename(&destination, &backup).map_err(|error| {
-        miette::miette!("cannot stage current package '{name}' for update: {error}")
+        crate::aco_error!(
+            20475,
+            "cannot stage current package '{name}' for update: {error}"
+        )
     })?;
     match install_dependency(package_root, name, spec, &mut Vec::new()) {
         Ok(updated) => match Manifest::load(&updated.join("Alaco.toml")) {
@@ -492,7 +539,8 @@ pub fn stage_update_dependency(
 pub fn finish_staged_update(backup: &Path) -> Result<()> {
     if backup.exists() {
         fs::remove_dir_all(backup).map_err(|error| {
-            miette::miette!(
+            crate::aco_error!(
+                20497,
                 "cannot remove updated package backup '{}': {error}",
                 backup.display()
             )
@@ -519,7 +567,12 @@ pub fn latest_satisfying_version(name: &str, spec: &DependencySpec) -> Result<St
         .get("version")
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned)
-        .ok_or_else(|| miette::miette!("registry release metadata for '{name}' has no version"))
+        .ok_or_else(|| {
+            crate::aco_error!(
+                20524,
+                "registry release metadata for '{name}' has no version"
+            )
+        })
 }
 
 fn resolve_release(
@@ -531,7 +584,8 @@ fn resolve_release(
     let index_path = index_directory.join(format!("{}.json", encode(name)));
     let data = if std::env::var_os("ALACO_OFFLINE").is_some() {
         if !index_path.is_file() {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                20536,
                 "offline mode: registry metadata for '{name}' is not cached"
             ));
         }
@@ -542,23 +596,31 @@ fn resolve_release(
             &format!("{}/packages/{}", registry.url, encode(name)),
             token.as_deref(),
         )?)?;
-        fs::create_dir_all(&index_directory)
-            .map_err(|error| miette::miette!("cannot create registry index cache: {error}"))?;
+        fs::create_dir_all(&index_directory).map_err(|error| {
+            crate::aco_error!(20548, "cannot create registry index cache: {error}")
+        })?;
         fs::write(
             &index_path,
             serde_json::to_vec(&response).expect("registry metadata serializes"),
         )
-        .map_err(|error| miette::miette!("cannot cache registry metadata: {error}"))?;
+        .map_err(|error| crate::aco_error!(20553, "cannot cache registry metadata: {error}"))?;
         response
     };
     let versions = data
         .get("versions")
         .and_then(serde_json::Value::as_array)
         .ok_or_else(|| {
-            miette::miette!("registry package metadata for '{name}' has no versions list")
+            crate::aco_error!(
+                20560,
+                "registry package metadata for '{name}' has no versions list"
+            )
         })?;
-    let requirement = semver::VersionReq::parse(requirement)
-        .map_err(|error| miette::miette!("invalid version requirement '{requirement}': {error}"))?;
+    let requirement = semver::VersionReq::parse(requirement).map_err(|error| {
+        crate::aco_error!(
+            20563,
+            "invalid version requirement '{requirement}': {error}"
+        )
+    })?;
     let mut matching = versions
         .iter()
         .filter_map(|release| {
@@ -578,7 +640,7 @@ fn resolve_release(
     matching
         .last()
         .map(|(_, release)| (*release).clone())
-        .ok_or_else(|| miette::miette!("no release of '{name}' satisfies '{requirement}'"))
+        .ok_or_else(|| crate::aco_error!(20584, "no release of '{name}' satisfies '{requirement}'"))
 }
 
 fn create_source_archive(root: &Path, name: &str, version: &str) -> Result<PathBuf> {
@@ -587,16 +649,16 @@ fn create_source_archive(root: &Path, name: &str, version: &str) -> Result<PathB
         std::process::id()
     ));
     let file = File::create(&output)
-        .map_err(|error| miette::miette!("cannot create package archive: {error}"))?;
+        .map_err(|error| crate::aco_error!(20593, "cannot create package archive: {error}"))?;
     let encoder = GzEncoder::new(file, Compression::default());
     let mut archive = Builder::new(encoder);
     append_package_files(&mut archive, root, root)?;
     let encoder = archive
         .into_inner()
-        .map_err(|error| miette::miette!("cannot finish package archive: {error}"))?;
+        .map_err(|error| crate::aco_error!(20599, "cannot finish package archive: {error}"))?;
     encoder
         .finish()
-        .map_err(|error| miette::miette!("cannot compress package archive: {error}"))?;
+        .map_err(|error| crate::aco_error!(20602, "cannot compress package archive: {error}"))?;
     Ok(output)
 }
 
@@ -607,13 +669,14 @@ fn append_package_files<W: Write>(
 ) -> Result<()> {
     let mut entries = fs::read_dir(directory)
         .map_err(|error| {
-            miette::miette!(
+            crate::aco_error!(
+                20613,
                 "cannot read package directory '{}': {error}",
                 directory.display()
             )
         })?
         .collect::<std::io::Result<Vec<_>>>()
-        .map_err(|error| miette::miette!("cannot enumerate package files: {error}"))?;
+        .map_err(|error| crate::aco_error!(20619, "cannot enumerate package files: {error}"))?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let path = entry.path();
@@ -644,7 +707,11 @@ fn append_package_files<W: Write>(
             continue;
         }
         let metadata = fs::symlink_metadata(&path).map_err(|error| {
-            miette::miette!("cannot inspect package file '{}': {error}", path.display())
+            crate::aco_error!(
+                20650,
+                "cannot inspect package file '{}': {error}",
+                path.display()
+            )
         })?;
         if metadata.file_type().is_symlink() {
             continue;
@@ -656,7 +723,11 @@ fn append_package_files<W: Write>(
                 .strip_prefix(root)
                 .expect("walked beneath package root");
             let bytes = fs::read(&path).map_err(|error| {
-                miette::miette!("cannot read package file '{}': {error}", path.display())
+                crate::aco_error!(
+                    20662,
+                    "cannot read package file '{}': {error}",
+                    path.display()
+                )
             })?;
             let mut header = tar::Header::new_gnu();
             header.set_entry_type(tar::EntryType::Regular);
@@ -668,7 +739,9 @@ fn append_package_files<W: Write>(
             header.set_cksum();
             archive
                 .append_data(&mut header, relative, Cursor::new(bytes))
-                .map_err(|error| miette::miette!("cannot archive '{}': {error}", path.display()))?;
+                .map_err(|error| {
+                    crate::aco_error!(20675, "cannot archive '{}': {error}", path.display())
+                })?;
         }
     }
     Ok(())
@@ -676,32 +749,34 @@ fn append_package_files<W: Write>(
 
 fn unpack_archive(path: &Path, destination: &Path) -> Result<()> {
     let file = File::open(path)
-        .map_err(|error| miette::miette!("cannot open cached package archive: {error}"))?;
+        .map_err(|error| crate::aco_error!(20684, "cannot open cached package archive: {error}"))?;
     let mut archive = Archive::new(GzDecoder::new(file));
     let entries = archive
         .entries()
-        .map_err(|error| miette::miette!("invalid package archive: {error}"))?;
+        .map_err(|error| crate::aco_error!(20688, "invalid package archive: {error}"))?;
     let mut total_bytes = 0u64;
     let mut entry_count = 0usize;
     let mut seen = std::collections::HashSet::new();
     for entry in entries {
-        let mut entry =
-            entry.map_err(|error| miette::miette!("invalid package archive entry: {error}"))?;
+        let mut entry = entry
+            .map_err(|error| crate::aco_error!(20694, "invalid package archive entry: {error}"))?;
         entry_count += 1;
         if entry_count > 20_000 {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                20697,
                 "package archive contains too many entries (limit: 20,000)"
             ));
         }
         let entry_type = entry.header().entry_type();
         if !(entry_type.is_file() || entry_type.is_dir()) {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                20703,
                 "package archive contains an unsupported link or special file"
             ));
         }
         let relative = entry
             .path()
-            .map_err(|error| miette::miette!("invalid package archive path: {error}"))?
+            .map_err(|error| crate::aco_error!(20709, "invalid package archive path: {error}"))?
             .into_owned();
         if relative.is_absolute()
             || relative.components().any(|component| {
@@ -711,32 +786,37 @@ fn unpack_archive(path: &Path, destination: &Path) -> Result<()> {
                 )
             })
         {
-            return Err(miette::miette!("package archive contains an unsafe path"));
+            return Err(crate::aco_error!(
+                20719,
+                "package archive contains an unsafe path"
+            ));
         }
         if !seen.insert(relative.clone()) {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                20722,
                 "package archive contains duplicate path '{}'",
                 relative.display()
             ));
         }
-        let size = entry
-            .header()
-            .size()
-            .map_err(|error| miette::miette!("invalid package archive entry size: {error}"))?;
+        let size = entry.header().size().map_err(|error| {
+            crate::aco_error!(20730, "invalid package archive entry size: {error}")
+        })?;
         total_bytes = total_bytes.saturating_add(size);
         if total_bytes > 256 * 1024 * 1024 {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                20733,
                 "package archive expands beyond the 256 MiB extraction limit"
             ));
         }
         let output = destination.join(&relative);
         if let Some(parent) = output.parent() {
             fs::create_dir_all(parent).map_err(|error| {
-                miette::miette!("cannot create package archive directory: {error}")
+                crate::aco_error!(20740, "cannot create package archive directory: {error}")
             })?;
         }
         entry.unpack(&output).map_err(|error| {
-            miette::miette!(
+            crate::aco_error!(
+                20744,
                 "cannot extract package file '{}': {error}",
                 relative.display()
             )
@@ -747,13 +827,13 @@ fn unpack_archive(path: &Path, destination: &Path) -> Result<()> {
 
 fn sha256_file_inner(path: &Path) -> Result<String> {
     let mut file = File::open(path)
-        .map_err(|error| miette::miette!("cannot read '{}': {error}", path.display()))?;
+        .map_err(|error| crate::aco_error!(20755, "cannot read '{}': {error}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
-        let read = file
-            .read(&mut buffer)
-            .map_err(|error| miette::miette!("cannot hash '{}': {error}", path.display()))?;
+        let read = file.read(&mut buffer).map_err(|error| {
+            crate::aco_error!(20761, "cannot hash '{}': {error}", path.display())
+        })?;
         if read == 0 {
             break;
         }
@@ -825,9 +905,10 @@ fn request(
     let output = command
         .arg(url)
         .output()
-        .map_err(|error| miette::miette!("cannot run curl: {error}"))?;
+        .map_err(|error| crate::aco_error!(20833, "cannot run curl: {error}"))?;
     if !output.status.success() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            20835,
             "registry request failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         ));
@@ -840,12 +921,13 @@ fn parse_json_response(body: Vec<u8>) -> Result<serde_json::Value> {
         return Ok(serde_json::Value::Null);
     }
     serde_json::from_slice(&body)
-        .map_err(|error| miette::miette!("registry returned invalid JSON: {error}"))
+        .map_err(|error| crate::aco_error!(20848, "registry returned invalid JSON: {error}"))
 }
 
 fn response_data(value: serde_json::Value) -> Result<serde_json::Value> {
     if let Some(error) = value.get("error") {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            20853,
             "registry error: {}",
             error
                 .get("message")
@@ -862,7 +944,7 @@ fn default_registry() -> Result<Registry> {
     }
     let config = load_config()?;
     let name = config.default.or_else(|| (config.registries.len() == 1).then(|| config.registries.keys().next().cloned()).flatten())
-        .ok_or_else(|| miette::miette!("no default package registry is configured; run `alaco pkg registry add <name> <https-url> --default`"))?;
+        .ok_or_else(|| crate::aco_error!(20870, "no default package registry is configured; run `alaco pkg registry add <name> <https-url> --default`"))?;
     registry_by_name(&name)
 }
 
@@ -873,12 +955,14 @@ pub fn default_registry_name() -> Result<String> {
 fn registry_by_name(name: &str) -> Result<Registry> {
     let config = load_config()?;
     let url = config.registries.get(name).ok_or_else(|| {
-        miette::miette!(
+        crate::aco_error!(
+            20881,
             "registry '{name}' is not configured; run `alaco pkg registry add {name} <https-url>`"
         )
     })?;
     if !super::valid_registry_url(url) {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            20886,
             "registry '{name}' has an invalid URL; use HTTPS or a loopback HTTP URL"
         ));
     }
@@ -894,10 +978,14 @@ fn load_config() -> Result<Config> {
         return Ok(Config::default());
     }
     let source = fs::read_to_string(&path).map_err(|error| {
-        miette::miette!("cannot read registry config '{}': {error}", path.display())
+        crate::aco_error!(
+            20902,
+            "cannot read registry config '{}': {error}",
+            path.display()
+        )
     })?;
     let value: toml::Value = toml::from_str(&source)
-        .map_err(|error| miette::miette!("invalid registry config: {error}"))?;
+        .map_err(|error| crate::aco_error!(20905, "invalid registry config: {error}"))?;
     let registries = value
         .get("registries")
         .and_then(toml::Value::as_table)
@@ -920,9 +1008,9 @@ fn load_config() -> Result<Config> {
 }
 
 fn config_path() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or_else(|| miette::miette!("HOME is not set; cannot locate Alaco configuration"))?;
+    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
+        crate::aco_error!(20930, "HOME is not set; cannot locate Alaco configuration")
+    })?;
     Ok(home.join(".config/alaco/config.toml"))
 }
 
@@ -932,7 +1020,7 @@ fn cache_root() -> Result<PathBuf> {
     }
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
-        .ok_or_else(|| miette::miette!("HOME is not set; cannot locate package cache"))?;
+        .ok_or_else(|| crate::aco_error!(20940, "HOME is not set; cannot locate package cache"))?;
     #[cfg(target_os = "macos")]
     {
         Ok(home.join("Library/Caches/alaco"))
@@ -952,17 +1040,18 @@ pub fn verify_installed_integrity(package_root: &Path) -> Result<()> {
     if !metadata_path.is_file() {
         return Ok(());
     }
-    let metadata: serde_json::Value = serde_json::from_slice(
-        &fs::read(&metadata_path)
-            .map_err(|error| miette::miette!("cannot read package source metadata: {error}"))?,
-    )
-    .map_err(|error| miette::miette!("invalid package source metadata: {error}"))?;
+    let metadata: serde_json::Value =
+        serde_json::from_slice(&fs::read(&metadata_path).map_err(|error| {
+            crate::aco_error!(20962, "cannot read package source metadata: {error}")
+        })?)
+        .map_err(|error| crate::aco_error!(20964, "invalid package source metadata: {error}"))?;
     let expected = metadata
         .get("sha256")
         .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| miette::miette!("package source metadata has no checksum"))?;
+        .ok_or_else(|| crate::aco_error!(20968, "package source metadata has no checksum"))?;
     if expected.len() != 64 || !expected.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            20970,
             "package source metadata contains an invalid SHA-256 checksum"
         ));
     }
@@ -970,7 +1059,7 @@ pub fn verify_installed_integrity(package_root: &Path) -> Result<()> {
         .get("files")
         .and_then(serde_json::Value::as_object)
         .ok_or_else(|| {
-            miette::miette!(
+            crate::aco_error!(20978,
                 "installed package has no file integrity manifest; reinstall it with `alaco pkg update`"
             )
         })?;
@@ -984,7 +1073,8 @@ pub fn verify_installed_integrity(package_root: &Path) -> Result<()> {
             })
         })
     {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            20992,
             "installed package '{}' failed file integrity verification",
             package_root.display()
         ));
@@ -993,7 +1083,8 @@ pub fn verify_installed_integrity(package_root: &Path) -> Result<()> {
     if archive.is_file() {
         let actual = sha256_file(&archive)?;
         if !actual.eq_ignore_ascii_case(expected) {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                21001,
                 "cached archive for '{}' failed SHA-256 verification",
                 package_root.display()
             ));
@@ -1003,7 +1094,8 @@ pub fn verify_installed_integrity(package_root: &Path) -> Result<()> {
     if metadata.get("version").and_then(serde_json::Value::as_str)
         != Some(manifest.version.as_str())
     {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            21011,
             "installed package version does not match its registry source metadata"
         ));
     }
@@ -1013,10 +1105,12 @@ pub fn verify_installed_integrity(package_root: &Path) -> Result<()> {
 fn installed_file_checksums(package_root: &Path) -> Result<BTreeMap<String, String>> {
     fn collect(root: &Path, directory: &Path, files: &mut BTreeMap<String, String>) -> Result<()> {
         let mut entries = fs::read_dir(directory)
-            .map_err(|error| miette::miette!("cannot read installed package files: {error}"))?
+            .map_err(|error| {
+                crate::aco_error!(21021, "cannot read installed package files: {error}")
+            })?
             .collect::<std::io::Result<Vec<_>>>()
             .map_err(|error| {
-                miette::miette!("cannot enumerate installed package files: {error}")
+                crate::aco_error!(21024, "cannot enumerate installed package files: {error}")
             })?;
         entries.sort_by_key(|entry| entry.file_name());
         for entry in entries {
@@ -1026,10 +1120,11 @@ fn installed_file_checksums(package_root: &Path) -> Result<BTreeMap<String, Stri
                 continue;
             }
             let metadata = fs::symlink_metadata(&path).map_err(|error| {
-                miette::miette!("cannot inspect installed package file: {error}")
+                crate::aco_error!(21034, "cannot inspect installed package file: {error}")
             })?;
             if metadata.file_type().is_symlink() {
-                return Err(miette::miette!(
+                return Err(crate::aco_error!(
+                    21037,
                     "installed package contains an unexpected symbolic link: '{}'",
                     path.display()
                 ));
@@ -1043,7 +1138,8 @@ fn installed_file_checksums(package_root: &Path) -> Result<BTreeMap<String, Stri
                     .to_string_lossy()
                     .replace('\\', "/");
                 let bytes = fs::read(&path).map_err(|error| {
-                    miette::miette!(
+                    crate::aco_error!(
+                        21051,
                         "cannot read installed package file '{}': {error}",
                         path.display()
                     )
@@ -1072,7 +1168,7 @@ pub fn audit_advisories(packages: &[(String, String)]) -> Result<Option<bool>> {
         let registry = Registry { name, url };
         let cache = cache_root()?.join("advisories");
         fs::create_dir_all(&cache)
-            .map_err(|error| miette::miette!("cannot create advisory cache: {error}"))?;
+            .map_err(|error| crate::aco_error!(21080, "cannot create advisory cache: {error}"))?;
         let cache_file = cache.join(format!("{}.json", sha256_text(&registry.url)));
         let feed = if std::env::var_os("ALACO_OFFLINE").is_some() {
             if !cache_file.is_file() {
@@ -1090,7 +1186,9 @@ pub fn audit_advisories(packages: &[(String, String)]) -> Result<Option<bool>> {
                         &cache_file,
                         serde_json::to_vec(&data).expect("advisory JSON serializes"),
                     )
-                    .map_err(|error| miette::miette!("cannot cache advisory feed: {error}"))?;
+                    .map_err(|error| {
+                        crate::aco_error!(21098, "cannot cache advisory feed: {error}")
+                    })?;
                     data
                 }
                 Err(_) if cache_file.is_file() => read_release(&cache_file)?,
@@ -1101,7 +1199,8 @@ pub fn audit_advisories(packages: &[(String, String)]) -> Result<Option<bool>> {
             .get("advisories")
             .and_then(serde_json::Value::as_array)
             .ok_or_else(|| {
-                miette::miette!(
+                crate::aco_error!(
+                    21109,
                     "registry '{}' returned an invalid advisory feed",
                     registry.name
                 )
@@ -1153,19 +1252,27 @@ pub fn audit_advisories(packages: &[(String, String)]) -> Result<Option<bool>> {
 /// Start a small self-hosted registry service. Production deployments should
 /// terminate TLS at a reverse proxy and set ALACO_REGISTRY_TOKEN securely.
 pub fn serve(root: &Path, bind: &str) -> Result<()> {
-    let token = std::env::var("ALACO_REGISTRY_TOKEN")
-        .map_err(|_| miette::miette!("set ALACO_REGISTRY_TOKEN before starting the registry"))?;
+    let token = std::env::var("ALACO_REGISTRY_TOKEN").map_err(|_| {
+        crate::aco_error!(
+            21162,
+            "set ALACO_REGISTRY_TOKEN before starting the registry"
+        )
+    })?;
     if token.len() < 24 {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            21164,
             "ALACO_REGISTRY_TOKEN must contain at least 24 characters"
         ));
     }
     let addresses = bind
         .to_socket_addrs()
-        .map_err(|error| miette::miette!("invalid registry bind address '{bind}': {error}"))?
+        .map_err(|error| {
+            crate::aco_error!(21170, "invalid registry bind address '{bind}': {error}")
+        })?
         .collect::<Vec<_>>();
     if addresses.is_empty() || addresses.iter().any(|address| !address.ip().is_loopback()) {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            21173,
             "the built-in registry only binds to loopback addresses; use a local TLS reverse proxy for remote access"
         ));
     }
@@ -1173,13 +1280,14 @@ pub fn serve(root: &Path, bind: &str) -> Result<()> {
         .and_then(|()| fs::create_dir_all(root.join("archives")))
         .and_then(|()| fs::create_dir_all(root.join("owners")))
         .map_err(|error| {
-            miette::miette!(
+            crate::aco_error!(
+                21181,
                 "cannot initialize registry storage '{}': {error}",
                 root.display()
             )
         })?;
     let listener = TcpListener::bind(bind)
-        .map_err(|error| miette::miette!("cannot bind registry to '{bind}': {error}"))?;
+        .map_err(|error| crate::aco_error!(21187, "cannot bind registry to '{bind}': {error}"))?;
     println!("Alaco registry listening on http://{bind}/api/v1");
     println!("Storage: {}", root.display());
     println!("Use a TLS reverse proxy before exposing this service outside localhost.");
@@ -1587,26 +1695,34 @@ fn release_files(directory: &Path) -> Vec<String> {
 
 fn read_release(path: &Path) -> Result<serde_json::Value> {
     let bytes = fs::read(path).map_err(|error| {
-        miette::miette!(
+        crate::aco_error!(
+            21595,
             "cannot read registry metadata '{}': {error}",
             path.display()
         )
     })?;
-    serde_json::from_slice(&bytes)
-        .map_err(|error| miette::miette!("invalid registry metadata '{}': {error}", path.display()))
+    serde_json::from_slice(&bytes).map_err(|error| {
+        crate::aco_error!(
+            21601,
+            "invalid registry metadata '{}': {error}",
+            path.display()
+        )
+    })
 }
 
 fn write_json(path: &Path, value: &serde_json::Value) -> Result<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| miette::miette!("cannot create registry directory: {error}"))?;
+        fs::create_dir_all(parent).map_err(|error| {
+            crate::aco_error!(21608, "cannot create registry directory: {error}")
+        })?;
     }
     fs::write(
         path,
         serde_json::to_vec_pretty(value).expect("registry metadata serializes"),
     )
     .map_err(|error| {
-        miette::miette!(
+        crate::aco_error!(
+            21615,
             "cannot write registry metadata '{}': {error}",
             path.display()
         )
@@ -1691,9 +1807,9 @@ fn token_for(registry: &Registry) -> Result<Option<String>> {
         return Ok(None);
     }
     let source = fs::read_to_string(&path)
-        .map_err(|error| miette::miette!("cannot read registry credentials: {error}"))?;
+        .map_err(|error| crate::aco_error!(21700, "cannot read registry credentials: {error}"))?;
     let value: toml::Value = toml::from_str(&source)
-        .map_err(|error| miette::miette!("invalid registry credentials: {error}"))?;
+        .map_err(|error| crate::aco_error!(21702, "invalid registry credentials: {error}"))?;
     Ok(value
         .get(&registry.name)
         .and_then(toml::Value::as_str)
@@ -1703,20 +1819,22 @@ fn token_for(registry: &Registry) -> Result<Option<String>> {
 fn save_token(registry: &str, token: &str) -> Result<()> {
     let path = credentials_path()?;
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|error| miette::miette!("cannot create credential directory: {error}"))?;
+        fs::create_dir_all(parent).map_err(|error| {
+            crate::aco_error!(21713, "cannot create credential directory: {error}")
+        })?;
     }
     let mut values = if path.is_file() {
-        let source = fs::read_to_string(&path)
-            .map_err(|error| miette::miette!("cannot read registry credentials: {error}"))?;
+        let source = fs::read_to_string(&path).map_err(|error| {
+            crate::aco_error!(21717, "cannot read registry credentials: {error}")
+        })?;
         toml::from_str::<toml::Value>(&source)
-            .map_err(|error| miette::miette!("invalid registry credentials: {error}"))?
+            .map_err(|error| crate::aco_error!(21719, "invalid registry credentials: {error}"))?
     } else {
         toml::Value::Table(toml::map::Map::new())
     };
     values
         .as_table_mut()
-        .ok_or_else(|| miette::miette!("registry credentials must be a TOML table"))?
+        .ok_or_else(|| crate::aco_error!(21725, "registry credentials must be a TOML table"))?
         .insert(registry.to_owned(), toml::Value::String(token.to_owned()));
     super::write_atomic(
         &path,
@@ -1727,8 +1845,9 @@ fn save_token(registry: &str, token: &str) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
-            .map_err(|error| miette::miette!("cannot protect registry credentials: {error}"))?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).map_err(|error| {
+            crate::aco_error!(21737, "cannot protect registry credentials: {error}")
+        })?;
     }
     Ok(())
 }
@@ -1737,7 +1856,7 @@ fn read_hidden_token() -> Result<String> {
     print!("Registry token: ");
     std::io::stdout()
         .flush()
-        .map_err(|error| miette::miette!("cannot flush terminal: {error}"))?;
+        .map_err(|error| crate::aco_error!(21746, "cannot flush terminal: {error}"))?;
     let interactive = std::io::stdin().is_terminal();
     if interactive {
         let _ = Command::new("stty").arg("-echo").status();
@@ -1748,7 +1867,7 @@ fn read_hidden_token() -> Result<String> {
         let _ = Command::new("stty").arg("echo").status();
         println!();
     }
-    read.map_err(|error| miette::miette!("cannot read registry token: {error}"))?;
+    read.map_err(|error| crate::aco_error!(21757, "cannot read registry token: {error}"))?;
     Ok(token.trim().to_owned())
 }
 

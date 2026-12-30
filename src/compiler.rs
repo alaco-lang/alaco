@@ -5,7 +5,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use miette::{IntoDiagnostic, NamedSource, Result};
+use miette::{NamedSource, Result};
 
 use crate::{
     analyzer::Analyzer,
@@ -99,7 +99,8 @@ impl Compiler {
         config: &BuildConfig,
     ) -> Result<()> {
         if config.backend != "cpp" {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                40102,
                 "only the C++ backend is currently supported"
             ));
         }
@@ -109,10 +110,15 @@ impl Compiler {
             .arg("--version")
             .output()
             .map_err(|error| {
-                miette::miette!("failed to run C++ compiler '{}': {error}", config.compiler)
+                crate::aco_error!(
+                    40112,
+                    "failed to run C++ compiler '{}': {error}",
+                    config.compiler
+                )
             })?;
         if !compiler_version.status.success() {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                40115,
                 "C++ compiler '{}' failed to report its version",
                 config.compiler
             ));
@@ -134,10 +140,13 @@ impl Compiler {
         let cached_output = cache_dir.join(format!("{cache_key}{}", executable_suffix()));
         let cached_cpp = cache_dir.join(format!("{cache_key}.cpp"));
         if config.cache && cached_output.is_file() && cached_cpp.is_file() {
-            fs::copy(&cached_output, output).into_diagnostic()?;
+            fs::copy(&cached_output, output)
+                .map_err(|error| crate::aco_error!(40137, "{error}"))?;
             if config.source_map {
-                let cpp = fs::read_to_string(&cached_cpp).into_diagnostic()?;
-                fs::write(append_path_suffix(output, ".cpp"), &cpp).into_diagnostic()?;
+                let cpp = fs::read_to_string(&cached_cpp)
+                    .map_err(|error| crate::aco_error!(40140, "{error}"))?;
+                fs::write(append_path_suffix(output, ".cpp"), &cpp)
+                    .map_err(|error| crate::aco_error!(40142, "{error}"))?;
                 write_source_map(output, filename, &cpp)?;
             }
             return Ok(());
@@ -151,9 +160,9 @@ impl Compiler {
             cache_dir.join(format!("{cache_key}.cpp"))
         };
         if let Some(parent) = cpp_path.parent() {
-            fs::create_dir_all(parent).into_diagnostic()?;
+            fs::create_dir_all(parent).map_err(|error| crate::aco_error!(40156, "{error}"))?;
         }
-        fs::write(&cpp_path, &cpp).into_diagnostic()?;
+        fs::write(&cpp_path, &cpp).map_err(|error| crate::aco_error!(40158, "{error}"))?;
 
         let mut command = Command::new(&config.compiler);
         command.arg("-std=c++20").arg(&cpp_path);
@@ -179,7 +188,8 @@ impl Compiler {
                 }
                 BuildTargetPlatform::Unix => {}
                 BuildTargetPlatform::Unknown => {
-                    return Err(miette::miette!(
+                    return Err(crate::aco_error!(
+                        40184,
                         "the std.http runtime is not configured for target '{}'; supported native HTTP targets are Windows, Apple platforms, and OpenSSL-based Unix targets",
                         config.target
                     ));
@@ -200,7 +210,8 @@ impl Compiler {
                     command.arg("-lsqlite3");
                 }
                 BuildTargetPlatform::Unknown => {
-                    return Err(miette::miette!(
+                    return Err(crate::aco_error!(
+                        40205,
                         "the std.db runtime requires a target platform with a linkable SQLite3 library; target '{}' is not configured",
                         config.target
                     ));
@@ -211,26 +222,30 @@ impl Compiler {
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
             .status()
-            .into_diagnostic();
+            .map_err(|error| crate::aco_error!(40216, "{error}"));
 
         let status = result?;
 
         if !status.success() {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                40221,
                 "clang++ exited with status {status}. This is surely a bug. Report it to Alaco developers."
             ));
         }
 
         if config.cache {
-            fs::create_dir_all(&cache_dir).into_diagnostic()?;
+            fs::create_dir_all(&cache_dir).map_err(|error| crate::aco_error!(40227, "{error}"))?;
             let temporary_cache =
                 cached_output.with_extension(format!("tmp-{}", std::process::id()));
-            fs::copy(output, &temporary_cache).into_diagnostic()?;
-            fs::rename(&temporary_cache, &cached_output).into_diagnostic()?;
+            fs::copy(output, &temporary_cache)
+                .map_err(|error| crate::aco_error!(40230, "{error}"))?;
+            fs::rename(&temporary_cache, &cached_output)
+                .map_err(|error| crate::aco_error!(40232, "{error}"))?;
             let temporary_cpp =
                 cached_cpp.with_extension(format!("cpp-tmp-{}", std::process::id()));
-            fs::write(&temporary_cpp, &cpp).into_diagnostic()?;
-            fs::rename(&temporary_cpp, &cached_cpp).into_diagnostic()?;
+            fs::write(&temporary_cpp, &cpp).map_err(|error| crate::aco_error!(40235, "{error}"))?;
+            fs::rename(&temporary_cpp, &cached_cpp)
+                .map_err(|error| crate::aco_error!(40237, "{error}"))?;
         }
         if !config.source_map && !config.cache {
             let _ = fs::remove_file(&cpp_path);
@@ -245,8 +260,9 @@ impl Compiler {
 
     fn parse_module_file(path: &Path) -> Result<Program> {
         let filename = path.to_string_lossy().into_owned();
-        let source = fs::read_to_string(path)
-            .map_err(|error| miette::miette!("cannot read module `{filename}`: {error}"))?;
+        let source = fs::read_to_string(path).map_err(|error| {
+            crate::aco_error!(40253, "cannot read module `{filename}`: {error}")
+        })?;
         Self::parse(&source, &filename)
     }
 
@@ -305,7 +321,8 @@ impl Compiler {
             };
 
             let resolved = path.canonicalize().map_err(|error| {
-                miette::miette!(
+                crate::aco_error!(
+                    40312,
                     "cannot resolve imported module `{}` at `{}`: {error}",
                     import.path.join("."),
                     path.display()
@@ -326,7 +343,8 @@ impl Compiler {
             let identity = format!("{} as {}", resolved.display(), alias);
 
             if active.contains(&resolved) {
-                return Err(miette::miette!(
+                return Err(crate::aco_error!(
+                    40333,
                     "cyclic module import detected while loading `{}`",
                     import.path.join(".")
                 ));
@@ -335,7 +353,8 @@ impl Compiler {
                 continue;
             }
             if modules.iter().any(|module| module.alias == alias) {
-                return Err(miette::miette!(
+                return Err(crate::aco_error!(
+                    40342,
                     "module alias `{alias}` is already in use; import `{}` with a different alias",
                     import.path.join(".")
                 ));
@@ -465,19 +484,22 @@ fn dependency_for_import(
                         .join("packages")
                         .join(declared_name.replace('-', "_"))
                 } else {
-                    return Err(miette::miette!(
+                    return Err(crate::aco_error!(
+                        40472,
                         "dependency '{dependency_name}' is not installed; run `alaco pkg add {dependency_name}`"
                     ));
                 };
                 let root = root.canonicalize().map_err(|error| {
-                    miette::miette!(
+                    crate::aco_error!(
+                        40477,
                         "cannot resolve dependency '{dependency_name}' at '{}': {error}",
                         root.display()
                     )
                 })?;
                 let package_manifest_path = root.join("Alaco.toml");
                 if !package_manifest_path.is_file() {
-                    return Err(miette::miette!(
+                    return Err(crate::aco_error!(
+                        40484,
                         "dependency '{dependency_name}' is declared in '{}' but is not installed at '{}'; run `alaco pkg add {dependency_name}`",
                         manifest_path.display(),
                         root.display()
@@ -686,7 +708,8 @@ fn validate_build_target(target: &str) -> Result<()> {
     {
         Ok(())
     } else {
-        Err(miette::miette!(
+        Err(crate::aco_error!(
+            40693,
             "invalid target triple '{target}'; use 'native' or a target triple containing only ASCII letters, digits, '-', '_' and '.'"
         ))
     }
@@ -699,7 +722,8 @@ fn validate_build_flags(flags: &[String]) -> Result<()> {
             || flag.starts_with("--target=")
             || flag.starts_with("-target=")
     }) {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            40706,
             "set the target triple with [build].target instead of passing --target through [build].flags"
         ));
     }
@@ -759,9 +783,9 @@ fn write_source_map(output: &Path, filename: &str, cpp: &str) -> Result<()> {
     });
     fs::write(
         append_path_suffix(&cpp_path, ".map.json"),
-        serde_json::to_vec_pretty(&map).into_diagnostic()?,
+        serde_json::to_vec_pretty(&map).map_err(|error| crate::aco_error!(40766, "{error}"))?,
     )
-    .into_diagnostic()
+    .map_err(|error| crate::aco_error!(40768, "{error}"))
 }
 
 fn append_path_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -1302,7 +1326,7 @@ struct Person {
 
         let diagnostic = format!("{error:?}");
         assert!(
-            diagnostic.contains("alaco::analysis::undefined_variable"),
+            diagnostic.contains("ACOE00010"),
             "missing stable diagnostic code: {diagnostic}"
         );
         assert!(

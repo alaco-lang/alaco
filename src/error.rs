@@ -5,7 +5,7 @@ use thiserror::Error;
 pub enum AlacoError {
     #[error("internal compiler invariant failed: {message}")]
     #[diagnostic(
-        code(alaco::internal::ir_invariant),
+        code(ACOE00001),
         help("this indicates a compiler bug; please report it with the source that triggered it")
     )]
     InternalIrInvariant { message: String },
@@ -13,7 +13,7 @@ pub enum AlacoError {
     // Lexer
     // ─────────────────────────────────────────────────────────────
     #[error("unexpected character `{character}`")]
-    #[diagnostic(code(alaco::lexer::unexpected_character))]
+    #[diagnostic(code(ACOE00002))]
     UnexpectedCharacter {
         character: char,
 
@@ -22,7 +22,7 @@ pub enum AlacoError {
     },
 
     #[error("unterminated string")]
-    #[diagnostic(code(alaco::lexer::unterminated_string))]
+    #[diagnostic(code(ACOE00003))]
     UnterminatedString {
         #[label("string starts here")]
         span: SourceSpan,
@@ -31,7 +31,7 @@ pub enum AlacoError {
     },
 
     #[error("invalid float literal `{literal}`")]
-    #[diagnostic(code(alaco::lexer::invalid_float))]
+    #[diagnostic(code(ACOE00004))]
     InvalidFloat {
         literal: String,
 
@@ -40,7 +40,7 @@ pub enum AlacoError {
     },
 
     #[error("invalid integer literal `{literal}`")]
-    #[diagnostic(code(alaco::lexer::invalid_integer))]
+    #[diagnostic(code(ACOE00005))]
     InvalidInteger {
         literal: String,
 
@@ -49,7 +49,7 @@ pub enum AlacoError {
     },
 
     #[error("invalid escape sequence in string `{literal}`")]
-    #[diagnostic(code(alaco::lexer::invalid_escape))]
+    #[diagnostic(code(ACOE00006))]
     InvalidEscape {
         literal: String,
 
@@ -58,7 +58,7 @@ pub enum AlacoError {
     },
 
     #[error("invalid number literal `{literal}`")]
-    #[diagnostic(code(alaco::lexer::invalid_number))]
+    #[diagnostic(code(ACOE00007))]
     InvalidNumber {
         literal: String,
 
@@ -70,7 +70,7 @@ pub enum AlacoError {
     // Parser
     // ─────────────────────────────────────────────────────────────
     #[error("unexpected token")]
-    #[diagnostic(code(alaco::parser::unexpected_token), help("expected {expected}"))]
+    #[diagnostic(code(ACOE00008), help("expected {expected}"))]
     UnexpectedToken {
         expected: String,
         found: String,
@@ -84,7 +84,7 @@ pub enum AlacoError {
     // ─────────────────────────────────────────────────────────────
     #[error("analysis error: {message}")]
     #[diagnostic(
-        code(alaco::analysis::analysis_error),
+        code(ACOE00009),
         help("check the highlighted expression and its expected type")
     )]
     Analysis {
@@ -95,10 +95,7 @@ pub enum AlacoError {
     },
 
     #[error("undefined variable `{name}`")]
-    #[diagnostic(
-        code(alaco::analysis::undefined_variable),
-        help("declare `{name}` before using it")
-    )]
+    #[diagnostic(code(ACOE00010), help("declare `{name}` before using it"))]
     UndefinedVariable {
         name: String,
 
@@ -107,7 +104,7 @@ pub enum AlacoError {
     },
 
     #[error("variable `{name}` is already declared in this scope")]
-    #[diagnostic(code(alaco::analysis::duplicate_variable))]
+    #[diagnostic(code(ACOE00011))]
     DuplicateVariable {
         name: String,
 
@@ -117,7 +114,7 @@ pub enum AlacoError {
 
     #[error("cannot assign to immutable variable `{name}`")]
     #[diagnostic(
-        code(alaco::analysis::immutable_assignment),
+        code(ACOE00012),
         help("declare it using `var` if it needs to be changed")
     )]
     ImmutableAssignment {
@@ -128,7 +125,7 @@ pub enum AlacoError {
     },
 
     #[error("cannot assign to undefined variable `{name}`")]
-    #[diagnostic(code(alaco::analysis::undefined_assignment))]
+    #[diagnostic(code(ACOE00013))]
     UndefinedAssignment {
         name: String,
 
@@ -138,7 +135,7 @@ pub enum AlacoError {
 
     #[error("invalid assignment target")]
     #[diagnostic(
-        code(alaco::analysis::invalid_assignment_target),
+        code(ACOE00014),
         help("the left side of an assignment must be a variable or member")
     )]
     InvalidAssignmentTarget {
@@ -147,21 +144,21 @@ pub enum AlacoError {
     },
 
     #[error("`stop` can only be used inside a loop")]
-    #[diagnostic(code(alaco::analysis::stop_outside_loop))]
+    #[diagnostic(code(ACOE00015))]
     StopOutsideLoop {
         #[label("not inside a loop")]
         span: SourceSpan,
     },
 
     #[error("`skip` can only be used inside a loop")]
-    #[diagnostic(code(alaco::analysis::skip_outside_loop))]
+    #[diagnostic(code(ACOE00016))]
     SkipOutsideLoop {
         #[label("not inside a loop")]
         span: SourceSpan,
     },
 
     #[error("duplicate parameter `{name}` in function `{function}`")]
-    #[diagnostic(code(alaco::analysis::duplicate_parameter))]
+    #[diagnostic(code(ACOE00017))]
     DuplicateParameter {
         name: String,
         function: String,
@@ -171,7 +168,7 @@ pub enum AlacoError {
     },
 
     #[error("duplicate struct `{name}`")]
-    #[diagnostic(code(alaco::analysis::duplicate_struct))]
+    #[diagnostic(code(ACOE00018))]
     DuplicateStruct {
         name: String,
 
@@ -180,7 +177,7 @@ pub enum AlacoError {
     },
 
     #[error("duplicate field `{field}` in struct `{struct_name}`")]
-    #[diagnostic(code(alaco::analysis::duplicate_field))]
+    #[diagnostic(code(ACOE00019))]
     DuplicateField {
         field: String,
         struct_name: String,
@@ -190,7 +187,7 @@ pub enum AlacoError {
     },
 
     #[error("unknown type `{name}`")]
-    #[diagnostic(code(alaco::analysis::unknown_type))]
+    #[diagnostic(code(ACOE00020))]
     UnknownType {
         name: String,
 
@@ -199,35 +196,32 @@ pub enum AlacoError {
     },
 
     #[error("program must contain a `main` function")]
-    #[diagnostic(
-        code(alaco::analysis::missing_main),
-        help("add `function main() {{ ... }}`")
-    )]
+    #[diagnostic(code(ACOE00021), help("add `function main() {{ ... }}`"))]
     MissingMain,
 
     #[error("program can only contain one `main` function")]
-    #[diagnostic(code(alaco::analysis::multiple_main))]
+    #[diagnostic(code(ACOE00022))]
     MultipleMain {
         #[label("second `main` defined here")]
         span: SourceSpan,
     },
 
     #[error("`main` function cannot have parameters")]
-    #[diagnostic(code(alaco::analysis::main_parameters))]
+    #[diagnostic(code(ACOE00023))]
     MainHasParameters {
         #[label("remove these parameters")]
         span: SourceSpan,
     },
 
     #[error("`main` function cannot have an explicit return type")]
-    #[diagnostic(code(alaco::analysis::main_return_type))]
+    #[diagnostic(code(ACOE00024))]
     MainHasReturnType {
         #[label("remove the return type")]
         span: SourceSpan,
     },
 
     #[error("top-level statements are not allowed")]
-    #[diagnostic(code(alaco::analysis::top_level_statement))]
+    #[diagnostic(code(ACOE00025))]
     TopLevelStatement {
         #[label("statement is not allowed here")]
         span: SourceSpan,
@@ -238,7 +232,7 @@ pub enum AlacoError {
     // ─────────────────────────────────────────────────────────────
     #[error("failed to load standard library module `{module}`")]
     #[diagnostic(
-        code(alaco::stdlib::load_error),
+        code(ACOE00026),
         help("make sure the Alaco standard library is installed correctly")
     )]
     StdlibLoadError {
@@ -246,6 +240,33 @@ pub enum AlacoError {
         #[source]
         source: std::io::Error,
     },
+}
+
+#[derive(Debug, Error)]
+#[error("{message}")]
+pub struct MessageError {
+    message: String,
+    code: String,
+}
+
+impl Diagnostic for MessageError {
+    fn code<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
+        Some(Box::new(self.code.as_str()))
+    }
+}
+
+pub fn message_report(code: u32, message: String) -> miette::Report {
+    miette::Report::new(MessageError {
+        message,
+        code: format!("ACOE{code:05}"),
+    })
+}
+
+#[macro_export]
+macro_rules! aco_error {
+    ($code:literal, $($argument:tt)*) => {
+        $crate::error::message_report($code, format!($($argument)*))
+    };
 }
 
 impl AlacoError {
@@ -404,5 +425,149 @@ impl AlacoError {
                 "Check that the module is installed and that ALACO_STDLIB_DIR points to the correct standard library directory.".into(),
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AlacoError, Diagnostic};
+    use std::collections::HashSet;
+
+    #[test]
+    fn every_error_callsite_has_a_unique_acoe_code() {
+        let sources = [
+            include_str!("pkg/workspace.rs"),
+            include_str!("pkg/registry.rs"),
+            include_str!("pkg.rs"),
+            include_str!("compiler.rs"),
+            include_str!("main.rs"),
+            include_str!("lockfile.rs"),
+            include_str!("manifest.rs"),
+            include_str!("error.rs"),
+        ];
+        let mut codes = HashSet::new();
+        for source in sources {
+            let mut remaining = source;
+            while let Some((_, arguments)) = remaining.split_once("crate::aco_error!(") {
+                let arguments = arguments.trim_start();
+                if let Some((literal, _)) = arguments.split_once(',')
+                    && let Ok(code) = literal.trim().parse::<u32>()
+                {
+                    assert!(codes.insert(code), "duplicate ACOE code {code:05}");
+                    assert!(code >= 10_000);
+                    assert!(code <= 99_999);
+                }
+                remaining = arguments;
+            }
+        }
+        assert_eq!(codes.len(), 395, "every error callsite must be catalogued");
+    }
+
+    #[test]
+    fn typed_compiler_errors_use_distinct_acoe_codes() {
+        let span = miette::SourceSpan::new(0.into(), 1);
+        let errors = vec![
+            AlacoError::InternalIrInvariant {
+                message: "test".into(),
+            },
+            AlacoError::UnexpectedCharacter {
+                character: '?',
+                span,
+            },
+            AlacoError::UnterminatedString {
+                span,
+                literal: "test".into(),
+            },
+            AlacoError::InvalidFloat {
+                literal: "1.2.3".into(),
+                span,
+            },
+            AlacoError::InvalidInteger {
+                literal: "12x".into(),
+                span,
+            },
+            AlacoError::InvalidEscape {
+                literal: "\\q".into(),
+                span,
+            },
+            AlacoError::InvalidNumber {
+                literal: "1x".into(),
+                span,
+            },
+            AlacoError::UnexpectedToken {
+                expected: "identifier".into(),
+                found: "}".into(),
+                span,
+            },
+            AlacoError::Analysis {
+                message: "test".into(),
+                span: Some(span),
+            },
+            AlacoError::UndefinedVariable {
+                name: "missing".into(),
+                span,
+            },
+            AlacoError::DuplicateVariable {
+                name: "value".into(),
+                span,
+            },
+            AlacoError::ImmutableAssignment {
+                name: "value".into(),
+                span,
+            },
+            AlacoError::UndefinedAssignment {
+                name: "missing".into(),
+                span,
+            },
+            AlacoError::InvalidAssignmentTarget { span },
+            AlacoError::StopOutsideLoop { span },
+            AlacoError::SkipOutsideLoop { span },
+            AlacoError::DuplicateParameter {
+                name: "value".into(),
+                function: "run".into(),
+                span,
+            },
+            AlacoError::DuplicateStruct {
+                name: "Item".into(),
+                span,
+            },
+            AlacoError::DuplicateField {
+                field: "value".into(),
+                struct_name: "Item".into(),
+                span,
+            },
+            AlacoError::UnknownType {
+                name: "Mystery".into(),
+                span,
+            },
+            AlacoError::MissingMain,
+            AlacoError::MultipleMain { span },
+            AlacoError::MainHasParameters { span },
+            AlacoError::MainHasReturnType { span },
+            AlacoError::TopLevelStatement { span },
+            AlacoError::StdlibLoadError {
+                module: "std.test".into(),
+                source: std::io::Error::other("test"),
+            },
+        ];
+        let codes = errors
+            .iter()
+            .map(|error| error.code().expect("diagnostic code").to_string())
+            .collect::<HashSet<_>>();
+        assert_eq!(codes.len(), errors.len());
+        assert!(codes.iter().all(|code| {
+            code.starts_with("ACOE")
+                && code.len() == 9
+                && code[4..].bytes().all(|byte| byte.is_ascii_digit())
+        }));
+    }
+
+    #[test]
+    fn error_macro_preserves_its_assigned_code() {
+        let report = crate::aco_error!(80440, "example error");
+        let error = report
+            .downcast_ref::<super::MessageError>()
+            .expect("error macro should create a coded message diagnostic");
+        assert_eq!(error.code, "ACOE80440");
     }
 }

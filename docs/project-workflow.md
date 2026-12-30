@@ -96,7 +96,7 @@ Keep the source files consistent with the import paths. Dotted imports require m
 
 ## 6. Read diagnostics
 
-The compiler's semantic diagnostics use `alaco::analysis::*` codes and, where possible, highlight the source expression or declaration responsible for the problem. Typical errors include unknown functions, incorrect argument types, unknown types, duplicate declarations, invalid struct fields, and missing entry points.
+The compiler's diagnostics include unique `ACOE` error codes and, where possible, highlight the source expression or declaration responsible for the problem. Typical errors include unknown functions, incorrect argument types, unknown types, duplicate declarations, invalid struct fields, and missing entry points.
 
 For an example of a deliberate error, run:
 

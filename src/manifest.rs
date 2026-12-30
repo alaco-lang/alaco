@@ -166,7 +166,8 @@ impl Manifest {
                     .get(feature)
                     .is_some_and(|spec| spec.optional)
             {
-                return Err(miette::miette!(
+                return Err(crate::aco_error!(
+                    70169,
                     "package '{}' does not define feature '{feature}'",
                     self.name
                 ));
@@ -287,7 +288,11 @@ impl Manifest {
 
     pub fn load(path: &Path) -> Result<Self> {
         let source = fs::read_to_string(path).map_err(|error| {
-            miette::miette!("cannot read package manifest '{}': {error}", path.display())
+            crate::aco_error!(
+                70290,
+                "cannot read package manifest '{}': {error}",
+                path.display()
+            )
         })?;
         let manifest_path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let mut manifest = Self::parse(&source, path)?;
@@ -297,13 +302,15 @@ impl Manifest {
             .join(".alaco/features.json");
         if feature_path.is_file() {
             let bytes = fs::read(&feature_path).map_err(|error| {
-                miette::miette!(
+                crate::aco_error!(
+                    70300,
                     "cannot read dependency feature settings '{}': {error}",
                     feature_path.display()
                 )
             })?;
-            let features: serde_json::Value = serde_json::from_slice(&bytes)
-                .map_err(|error| miette::miette!("invalid dependency feature settings: {error}"))?;
+            let features: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
+                crate::aco_error!(70306, "invalid dependency feature settings: {error}")
+            })?;
             if let Some(values) = features
                 .get("features")
                 .and_then(serde_json::Value::as_array)
@@ -335,7 +342,8 @@ impl Manifest {
                 let candidate = directory.join("Alaco.toml");
                 if candidate != manifest_path && candidate.is_file() {
                     let root_source = fs::read_to_string(&candidate).map_err(|error| {
-                        miette::miette!(
+                        crate::aco_error!(
+                            70339,
                             "cannot read workspace manifest '{}': {error}",
                             candidate.display()
                         )
@@ -350,7 +358,8 @@ impl Manifest {
                                 .unwrap_or_else(|| Path::new("."))
                                 .canonicalize()
                                 .map_err(|error| {
-                                    miette::miette!(
+                                    crate::aco_error!(
+                                        70354,
                                         "cannot resolve workspace root '{}': {error}",
                                         candidate.display()
                                     )
@@ -365,11 +374,11 @@ impl Manifest {
                 directory = parent;
             }
             let workspace_dependencies = workspace_dependencies.ok_or_else(|| {
-                miette::miette!("manifest uses workspace dependencies but no parent [workspace] manifest was found")
+                crate::aco_error!(70369, "manifest uses workspace dependencies but no parent [workspace] manifest was found")
             })?;
             for (name, member_spec) in inherited {
                 let base = workspace_dependencies.get(&name).ok_or_else(|| {
-                    miette::miette!("dependency '{name}' requests workspace inheritance but is not declared in [workspace.dependencies]")
+                    crate::aco_error!(70373, "dependency '{name}' requests workspace inheritance but is not declared in [workspace.dependencies]")
                 })?;
                 let mut resolved = base.clone();
                 if let Some(path) = &base.path {
@@ -393,12 +402,17 @@ impl Manifest {
 
     pub(crate) fn parse(source: &str, path: &Path) -> Result<Self> {
         let document: toml::Value = toml::from_str(source).map_err(|error| {
-            miette::miette!("invalid package manifest '{}': {error}", path.display())
+            crate::aco_error!(
+                70397,
+                "invalid package manifest '{}': {error}",
+                path.display()
+            )
         })?;
         let workspace = parse_workspace(document.get("workspace"))?;
         let package = document.get("package").and_then(toml::Value::as_table);
         if package.is_none() && workspace.is_none() {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                70402,
                 "manifest must contain a [package] table or a [workspace] table"
             ));
         }
@@ -423,7 +437,8 @@ impl Manifest {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
         {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                70427,
                 "invalid package name '{name}'; use ASCII letters, digits, '-' or '_'"
             ));
         }
@@ -433,7 +448,8 @@ impl Manifest {
             .transpose()?
             .unwrap_or_else(|| "0.0.0".to_owned());
         if semver::Version::parse(&version).is_err() {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                70437,
                 "invalid package version '{version}'; expected a semantic version such as 0.1.0"
             ));
         }
@@ -457,7 +473,8 @@ impl Manifest {
                     .components()
                     .any(|component| component == std::path::Component::ParentDir)
             {
-                return Err(miette::miette!(
+                return Err(crate::aco_error!(
+                    70461,
                     "[package].readme must be a relative path inside the package"
                 ));
             }
@@ -469,7 +486,8 @@ impl Manifest {
             .unwrap_or("2026")
             .to_owned();
         if edition != "2026" {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                70473,
                 "unsupported Alaco edition '{edition}'; currently supported edition is '2026'"
             ));
         }
@@ -484,13 +502,17 @@ impl Manifest {
                 .components()
                 .any(|component| component == std::path::Component::ParentDir)
         {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                70488,
                 "package entry '{}' must be a relative path inside the package",
                 entry.display()
             ));
         }
         if entry.extension().and_then(|ext| ext.to_str()) != Some("aco") {
-            return Err(miette::miette!("package entry must point to an .aco file"));
+            return Err(crate::aco_error!(
+                70494,
+                "package entry must point to an .aco file"
+            ));
         }
 
         let dependencies = parse_dependency_table(document.get("dependencies"), "dependencies")?;
@@ -500,7 +522,8 @@ impl Manifest {
             .keys()
             .find(|name| dev_dependencies.contains_key(*name))
         {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                70506,
                 "dependency '{name}' is declared in both [dependencies] and [dev-dependencies]"
             ));
         }
@@ -512,7 +535,7 @@ impl Manifest {
         if let Some(value) = document.get("build") {
             let table = value
                 .as_table()
-                .ok_or_else(|| miette::miette!("[build] must be a table"))?;
+                .ok_or_else(|| crate::aco_error!(70518, "[build] must be a table"))?;
             if let Some(target) = table.get("target").and_then(toml::Value::as_str) {
                 build.target = target.to_owned();
             }
@@ -525,24 +548,26 @@ impl Manifest {
             if let Some(flags) = table.get("flags") {
                 build.flags = flags
                     .as_array()
-                    .ok_or_else(|| miette::miette!("[build].flags must be an array of strings"))?
+                    .ok_or_else(|| {
+                        crate::aco_error!(70531, "[build].flags must be an array of strings")
+                    })?
                     .iter()
                     .map(|v| {
-                        v.as_str()
-                            .map(str::to_owned)
-                            .ok_or_else(|| miette::miette!("[build].flags entries must be strings"))
+                        v.as_str().map(str::to_owned).ok_or_else(|| {
+                            crate::aco_error!(70535, "[build].flags entries must be strings")
+                        })
                     })
                     .collect::<Result<Vec<_>>>()?;
             }
             if let Some(cache) = table.get("cache") {
                 build.cache = cache
                     .as_bool()
-                    .ok_or_else(|| miette::miette!("[build].cache must be a boolean"))?;
+                    .ok_or_else(|| crate::aco_error!(70543, "[build].cache must be a boolean"))?;
             }
             if let Some(source_map) = table.get("source-map") {
-                build.source_map = source_map
-                    .as_bool()
-                    .ok_or_else(|| miette::miette!("[build].source-map must be a boolean"))?;
+                build.source_map = source_map.as_bool().ok_or_else(|| {
+                    crate::aco_error!(70548, "[build].source-map must be a boolean")
+                })?;
             }
         }
         if build.target != "native"
@@ -552,19 +577,24 @@ impl Manifest {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
         {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                70558,
                 "invalid build target '{}'; use 'native' or a compiler target triple",
                 build.target
             ));
         }
         if build.backend != "cpp" {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                70564,
                 "unsupported build backend '{}'; currently supported backend is 'cpp'",
                 build.backend
             ));
         }
         if build.compiler.trim().is_empty() {
-            return Err(miette::miette!("[build].compiler must not be empty"));
+            return Err(crate::aco_error!(
+                70570,
+                "[build].compiler must not be empty"
+            ));
         }
 
         Ok(Self {
@@ -599,12 +629,12 @@ fn string_array(value: Option<&toml::Value>, label: &str) -> Result<Vec<String>>
     };
     value
         .as_array()
-        .ok_or_else(|| miette::miette!("{label} must be an array of strings"))?
+        .ok_or_else(|| crate::aco_error!(70605, "{label} must be an array of strings"))?
         .iter()
         .map(|item| {
             item.as_str()
                 .map(str::to_owned)
-                .ok_or_else(|| miette::miette!("{label} entries must be strings"))
+                .ok_or_else(|| crate::aco_error!(70610, "{label} entries must be strings"))
         })
         .collect()
 }
@@ -616,9 +646,12 @@ fn parse_dependency_table(
     let Some(value) = value else {
         return Ok(BTreeMap::new());
     };
-    let table = value
-        .as_table()
-        .ok_or_else(|| miette::miette!("[{label}] must be a table of dependency declarations"))?;
+    let table = value.as_table().ok_or_else(|| {
+        crate::aco_error!(
+            70624,
+            "[{label}] must be a table of dependency declarations"
+        )
+    })?;
     let mut dependencies = BTreeMap::new();
     for (name, declaration) in table {
         if name.is_empty()
@@ -631,7 +664,8 @@ fn parse_dependency_table(
                 character.is_ascii_alphanumeric() || matches!(character, '-' | '_')
             })
         {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                70637,
                 "invalid dependency name '{name}' in [{label}]"
             ));
         }
@@ -704,34 +738,39 @@ fn parse_dependency_table(
                         .contains(&key.as_str())
                     })
                     .expect("unknown key exists");
-                return Err(miette::miette!(
+                return Err(crate::aco_error!(
+                    70710,
                     "dependency '{name}' has unknown field '{unknown}'"
                 ));
             }
             spec
         } else {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                70716,
                 "dependency '{name}' must be a version string or an inline table"
             ));
         };
         if spec.path.is_some() as u8 + spec.git.is_some() as u8 + spec.registry.is_some() as u8 > 1
         {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                70722,
                 "dependency '{name}' cannot combine path, git, and registry sources"
             ));
         }
         if spec.path.is_none() && spec.git.is_none() && spec.version.is_none() && !spec.workspace {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                70727,
                 "dependency '{name}' must specify a version, path, or git source"
             ));
         }
         if let Some(requirement) = &spec.version {
             semver::VersionReq::parse(requirement).map_err(|error| {
-                miette::miette!("dependency '{name}' has invalid semantic version requirement '{requirement}': {error}")
+                crate::aco_error!(70733, "dependency '{name}' has invalid semantic version requirement '{requirement}': {error}")
             })?;
         }
         if spec.rev.is_some() && spec.git.is_none() {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                70737,
                 "dependency '{name}' specifies 'rev' without a Git URL"
             ));
         }
@@ -760,17 +799,20 @@ fn parse_dependency_table(
                 .as_deref()
                 .is_some_and(|value| value.trim().is_empty())
         {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                70766,
                 "dependency '{name}' contains an empty source or revision field"
             ));
         }
         if spec.branch.is_some() && spec.tag.is_some() {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                70771,
                 "dependency '{name}' cannot specify both a Git branch and tag"
             ));
         }
         if (spec.branch.is_some() || spec.tag.is_some()) && spec.git.is_none() {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                70776,
                 "dependency '{name}' specifies a Git branch/tag without a Git URL"
             ));
         }
@@ -783,7 +825,8 @@ fn parse_dependency_table(
                 || spec.branch.is_some()
                 || spec.tag.is_some())
         {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                70789,
                 "workspace dependency '{name}' cannot specify its own source or version"
             ));
         }
@@ -798,7 +841,7 @@ fn parse_features(value: Option<&toml::Value>) -> Result<BTreeMap<String, Vec<St
     };
     let table = value
         .as_table()
-        .ok_or_else(|| miette::miette!("[features] must be a table of string arrays"))?;
+        .ok_or_else(|| crate::aco_error!(70804, "[features] must be a table of string arrays"))?;
     table
         .iter()
         .map(|(name, values)| {
@@ -811,7 +854,7 @@ fn parse_features(value: Option<&toml::Value>) -> Result<BTreeMap<String, Vec<St
                     character.is_ascii_alphanumeric() || matches!(character, '_' | '-')
                 })
             {
-                return Err(miette::miette!("invalid feature name '{name}'"));
+                return Err(crate::aco_error!(70817, "invalid feature name '{name}'"));
             }
             Ok((
                 name.clone(),
@@ -825,13 +868,14 @@ fn parse_workspace(value: Option<&toml::Value>) -> Result<Option<WorkspaceConfig
     let Some(value) = value else { return Ok(None) };
     let table = value
         .as_table()
-        .ok_or_else(|| miette::miette!("[workspace] must be a table"))?;
+        .ok_or_else(|| crate::aco_error!(70831, "[workspace] must be a table"))?;
     let resolver = table
         .get("resolver")
         .and_then(toml::Value::as_str)
         .unwrap_or("2");
     if resolver != "2" {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            70837,
             "unsupported workspace resolver '{resolver}'; supported resolver is '2'"
         ));
     }
@@ -852,7 +896,7 @@ fn parse_patches(
     };
     let table = value
         .as_table()
-        .ok_or_else(|| miette::miette!("[patch] must contain registry tables"))?;
+        .ok_or_else(|| crate::aco_error!(70858, "[patch] must contain registry tables"))?;
     table
         .iter()
         .map(|(registry, dependencies)| {
@@ -870,7 +914,7 @@ fn required_string(table: &toml::map::Map<String, toml::Value>, key: &str) -> Re
         .and_then(toml::Value::as_str)
         .filter(|value| !value.trim().is_empty())
         .map(str::to_owned)
-        .ok_or_else(|| miette::miette!("[package] must define a non-empty string '{key}'"))
+        .ok_or_else(|| crate::aco_error!(70876, "[package] must define a non-empty string '{key}'"))
 }
 
 #[cfg(test)]

@@ -390,7 +390,18 @@ fn dimmed(value: impl std::fmt::Display) -> String {
 }
 
 fn run_cli() -> Result<ExitCode> {
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error)
+            if matches!(
+                error.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            ) =>
+        {
+            error.exit();
+        }
+        Err(error) => return Err(crate::aco_error!(50403, "command-line error: {error}")),
+    };
 
     let manifest_path = PathBuf::from("Alaco.toml");
     let feature_manifest =
@@ -398,7 +409,8 @@ fn run_cli() -> Result<ExitCode> {
             if manifest_path.is_file() {
                 Some(crate::manifest::Manifest::load(&manifest_path)?)
             } else if !cli.features.is_empty() {
-                return Err(miette::miette!(
+                return Err(crate::aco_error!(
+                    50412,
                     "--features requires a project with Alaco.toml"
                 ));
             } else {
@@ -476,7 +488,7 @@ fn run_cli() -> Result<ExitCode> {
 
         Some(CommandKind::Lsp) => lsp::run()
             .map(|()| ExitCode::SUCCESS)
-            .map_err(|error| miette::miette!("LSP transport error: {error}")),
+            .map_err(|error| crate::aco_error!(50490, "LSP transport error: {error}")),
 
         None => unreachable!("Clap requires a subcommand"),
     }
@@ -496,7 +508,8 @@ fn resolve_source(file: Option<PathBuf>) -> Result<PathBuf> {
         return Ok(entry);
     }
 
-    Err(miette::miette!(
+    Err(crate::aco_error!(
+        50510,
         "no source file was provided and the package entry '{}' was not found; check Alaco.toml or pass a source file",
         entry.display()
     ))
@@ -510,14 +523,16 @@ fn new_project(name: &str) -> Result<ExitCode> {
         || name.contains('\\')
         || name.chars().any(char::is_control)
     {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            50524,
             "invalid project name '{name}'; use a simple directory name"
         ));
     }
 
     let root = PathBuf::from(name);
     if root.exists() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            50531,
             "cannot create project '{}': the path already exists",
             root.display()
         ));
@@ -532,7 +547,8 @@ fn new_project(name: &str) -> Result<ExitCode> {
 
 fn init_project(root: &Path) -> Result<ExitCode> {
     if !root.is_dir() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            50546,
             "project directory '{}' does not exist",
             root.display()
         ));
@@ -540,7 +556,8 @@ fn init_project(root: &Path) -> Result<ExitCode> {
 
     let entry = root.join("src/main.aco");
     if entry.exists() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            50554,
             "'{}' already exists; refusing to overwrite it",
             entry.display()
         ));
@@ -558,8 +575,13 @@ fn init_project(root: &Path) -> Result<ExitCode> {
 
 fn create_project_files(root: &Path) -> Result<()> {
     let source_dir = root.join("src");
-    fs::create_dir_all(&source_dir)
-        .map_err(|error| miette::miette!("failed to create '{}': {error}", source_dir.display()))?;
+    fs::create_dir_all(&source_dir).map_err(|error| {
+        crate::aco_error!(
+            50573,
+            "failed to create '{}': {error}",
+            source_dir.display()
+        )
+    })?;
 
     let project_name = root
         .file_name()
@@ -585,7 +607,7 @@ fn create_project_files(root: &Path) -> Result<()> {
         source_dir.join("main.aco"),
         "fn main() {\n    println(\"Hello, Alaco!\");\n}\n",
     )
-    .map_err(|error| miette::miette!("failed to write project entry point: {error}"))?;
+    .map_err(|error| crate::aco_error!(50600, "failed to write project entry point: {error}"))?;
 
     write_if_missing(&root.join(".gitignore"), "/target/\n/.alaco/\n")?;
     write_if_missing(
@@ -602,7 +624,7 @@ fn write_if_missing(path: &Path, contents: &str) -> Result<()> {
     }
 
     fs::write(path, contents)
-        .map_err(|error| miette::miette!("failed to write '{}': {error}", path.display()))
+        .map_err(|error| crate::aco_error!(50617, "failed to write '{}': {error}", path.display()))
 }
 
 fn doctor() -> Result<ExitCode> {
@@ -698,21 +720,26 @@ fn add_dependency(
     requested_revision: Option<&str>,
 ) -> Result<ExitCode> {
     if std::env::var_os("ALACO_OFFLINE").is_some() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            50713,
             "offline mode: cannot clone Git dependency '{git_repo}'"
         ));
     }
     if git_repo.trim().is_empty() || git_repo.chars().any(char::is_control) {
-        return Err(miette::miette!("provide a valid Git repository URL"));
+        return Err(crate::aco_error!(
+            50718,
+            "provide a valid Git repository URL"
+        ));
     }
 
     let manifest_path = PathBuf::from("Alaco.toml");
     let manifest = crate::manifest::Manifest::load(&manifest_path)?;
     let root = std::env::current_dir()
-        .map_err(|error| miette::miette!("cannot determine current directory: {error}"))?;
+        .map_err(|error| crate::aco_error!(50724, "cannot determine current directory: {error}"))?;
     let package_dir = root.join(".alaco").join("packages");
     fs::create_dir_all(&package_dir).map_err(|error| {
-        miette::miette!(
+        crate::aco_error!(
+            50727,
             "failed to create package directory '{}': {error}",
             package_dir.display()
         )
@@ -721,7 +748,10 @@ fn add_dependency(
     let temporary = package_dir.join(format!(".alaco-add-{}", std::process::id()));
     if temporary.exists() {
         fs::remove_dir_all(&temporary).map_err(|error| {
-            miette::miette!("failed to clear temporary package directory: {error}")
+            crate::aco_error!(
+                50736,
+                "failed to clear temporary package directory: {error}"
+            )
         })?;
     }
 
@@ -735,10 +765,15 @@ fn add_dependency(
         .arg(git_repo)
         .arg(&temporary)
         .status()
-        .map_err(|error| miette::miette!("failed to run Git; install Git and retry: {error}"))?;
+        .map_err(|error| {
+            crate::aco_error!(50750, "failed to run Git; install Git and retry: {error}")
+        })?;
     if !clone.success() {
         let _ = fs::remove_dir_all(&temporary);
-        return Err(miette::miette!("Git clone failed for '{git_repo}'"));
+        return Err(crate::aco_error!(
+            50753,
+            "Git clone failed for '{git_repo}'"
+        ));
     }
 
     if let Some(revision) = requested_revision {
@@ -747,10 +782,13 @@ fn add_dependency(
             .arg(&temporary)
             .args(["fetch", "origin", revision])
             .status()
-            .map_err(|error| miette::miette!("failed to fetch requested Git revision: {error}"))?;
+            .map_err(|error| {
+                crate::aco_error!(50763, "failed to fetch requested Git revision: {error}")
+            })?;
         if !fetch.success() {
             let _ = fs::remove_dir_all(&temporary);
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                50767,
                 "Git revision '{revision}' could not be fetched from '{git_repo}'"
             ));
         }
@@ -760,11 +798,12 @@ fn add_dependency(
             .args(["checkout", "--quiet", "--detach", revision])
             .status()
             .map_err(|error| {
-                miette::miette!("failed to check out requested Git revision: {error}")
+                crate::aco_error!(50777, "failed to check out requested Git revision: {error}")
             })?;
         if !checkout.success() {
             let _ = fs::remove_dir_all(&temporary);
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                50781,
                 "Git revision '{revision}' could not be checked out"
             ));
         }
@@ -775,7 +814,8 @@ fn add_dependency(
         Ok(manifest) => manifest,
         Err(error) => {
             let _ = fs::remove_dir_all(&temporary);
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                50792,
                 "repository '{git_repo}' is not an Alaco package: {error}"
             ));
         }
@@ -791,7 +831,8 @@ fn add_dependency(
             .all(|character| character.is_ascii_alphanumeric() || character == '_')
     {
         let _ = fs::remove_dir_all(&temporary);
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            50808,
             "package name '{}' cannot be used as an Alaco import name",
             package_manifest.name
         ));
@@ -802,7 +843,8 @@ fn add_dependency(
         .any(|name| name.replace('-', "_") == dependency_name)
     {
         let _ = fs::remove_dir_all(&temporary);
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            50819,
             "dependency '{dependency_name}' is already declared in Alaco.toml"
         ));
     }
@@ -812,10 +854,11 @@ fn add_dependency(
         .arg(&temporary)
         .args(["rev-parse", "HEAD"])
         .output()
-        .map_err(|error| miette::miette!("failed to read cloned Git revision: {error}"))?;
+        .map_err(|error| crate::aco_error!(50829, "failed to read cloned Git revision: {error}"))?;
     if !revision_output.status.success() {
         let _ = fs::remove_dir_all(&temporary);
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            50832,
             "could not determine the Git revision for '{git_repo}'"
         ));
     }
@@ -838,14 +881,16 @@ fn add_dependency(
     let destination = package_dir.join(&dependency_name);
     if destination.exists() {
         let _ = fs::remove_dir_all(&temporary);
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            50855,
             "package directory '{}' already exists; remove it or choose a different dependency name",
             destination.display()
         ));
     }
 
-    let source = fs::read_to_string(&manifest_path)
-        .map_err(|error| miette::miette!("cannot read '{}': {error}", manifest_path.display()))?;
+    let source = fs::read_to_string(&manifest_path).map_err(|error| {
+        crate::aco_error!(50862, "cannot read '{}': {error}", manifest_path.display())
+    })?;
     let git_value = toml::Value::String(git_repo.to_owned());
     let rev_value = toml::Value::String(revision.clone());
     let mut fields = format!("git = {git_value}");
@@ -875,7 +920,8 @@ fn add_dependency(
     crate::manifest::Manifest::parse(&updated, &manifest_path)?;
 
     fs::rename(&temporary, &destination).map_err(|error| {
-        miette::miette!(
+        crate::aco_error!(
+            50892,
             "failed to install package into '{}': {error}",
             destination.display()
         )
@@ -906,14 +952,16 @@ fn add_dependency(
 /// and the parent manifest is pinned to the resolved commit SHA.
 fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) -> Result<()> {
     if active.len() > 128 {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            50923,
             "package dependency graph exceeds 128 nested packages; check for a dependency cycle or unexpectedly deep graph"
         ));
     }
     let manifest_path = package_root.join("Alaco.toml");
     let manifest = crate::manifest::Manifest::load(&manifest_path)?;
-    let mut manifest_source = fs::read_to_string(&manifest_path)
-        .map_err(|error| miette::miette!("cannot read '{}': {error}", manifest_path.display()))?;
+    let mut manifest_source = fs::read_to_string(&manifest_path).map_err(|error| {
+        crate::aco_error!(50930, "cannot read '{}': {error}", manifest_path.display())
+    })?;
     let package_dir = package_root.join(".alaco").join("packages");
 
     for (dependency_name, spec) in &manifest.effective_all_dependencies() {
@@ -922,14 +970,16 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
                 .join(local_path)
                 .canonicalize()
                 .map_err(|error| {
-                    miette::miette!(
+                    crate::aco_error!(
+                        50939,
                         "cannot resolve local dependency '{dependency_name}' from '{}': {error}",
                         package_root.display()
                     )
                 })?;
             let identity = format!("path:{}", path.display());
             if active.contains(&identity) {
-                return Err(miette::miette!(
+                return Err(crate::aco_error!(
+                    50946,
                     "cyclic package dependency detected: {} -> {dependency_name}",
                     active
                         .iter()
@@ -955,19 +1005,22 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
         }
 
         let Some(repository) = &spec.git else {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                50972,
                 "dependency '{dependency_name}' in '{}' has no supported source; use a Git URL, local path, or configured registry requirement",
                 manifest_path.display()
             ));
         };
         if std::env::var_os("ALACO_OFFLINE").is_some() {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                50978,
                 "offline mode: Git dependency '{dependency_name}' is not already installed"
             ));
         }
         let identity = format!("git:{repository}");
         if active.contains(&identity) {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                50984,
                 "cyclic Git package dependency detected: {} -> {repository}",
                 active
                     .iter()
@@ -990,12 +1043,14 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
                 .chars()
                 .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
         {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                51007,
                 "dependency name '{dependency_name}' cannot be used as an Alaco import name"
             ));
         }
         fs::create_dir_all(&package_dir).map_err(|error| {
-            miette::miette!(
+            crate::aco_error!(
+                51012,
                 "failed to create package directory '{}': {error}",
                 package_dir.display()
             )
@@ -1004,7 +1059,8 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
         if destination.exists() {
             let installed = crate::manifest::Manifest::load(&destination.join("Alaco.toml"))?;
             if installed.name.replace('-', "_") != install_name {
-                return Err(miette::miette!(
+                return Err(crate::aco_error!(
+                    51021,
                     "installed directory for '{dependency_name}' contains package '{}'",
                     installed.name
                 ));
@@ -1016,7 +1072,8 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
                     .args(["rev-parse", "HEAD"])
                     .output()
                     .map_err(|error| {
-                        miette::miette!(
+                        crate::aco_error!(
+                            51033,
                             "cannot inspect installed Git dependency '{dependency_name}': {error}"
                         )
                     })?;
@@ -1027,9 +1084,10 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
                         .arg(&destination)
                         .args(["checkout", "--quiet", "--", "Alaco.toml"])
                         .status()
-                        .map_err(|error| miette::miette!("cannot reset generated manifest changes for '{dependency_name}': {error}"))?;
+                        .map_err(|error| crate::aco_error!(51044, "cannot reset generated manifest changes for '{dependency_name}': {error}"))?;
                     if !reset_manifest.success() {
-                        return Err(miette::miette!(
+                        return Err(crate::aco_error!(
+                            51046,
                             "cannot reset installed manifest for '{dependency_name}'"
                         ));
                     }
@@ -1039,7 +1097,8 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
                         .arg(&destination)
                         .args(["checkout", "--quiet", "--detach", revision]);
                     let mut status = checkout.status().map_err(|error| {
-                        miette::miette!(
+                        crate::aco_error!(
+                            51056,
                             "cannot check out pinned revision for '{dependency_name}': {error}"
                         )
                     })?;
@@ -1050,7 +1109,8 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
                             .args(["fetch", "--quiet", "origin", revision])
                             .status()
                             .map_err(|error| {
-                                miette::miette!(
+                                crate::aco_error!(
+                                    51067,
                                     "cannot fetch pinned revision for '{dependency_name}': {error}"
                                 )
                             })?;
@@ -1060,11 +1120,12 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
                                 .arg(&destination)
                                 .args(["checkout", "--quiet", "--detach", "FETCH_HEAD"])
                                 .status()
-                                .map_err(|error| miette::miette!("cannot check out fetched revision for '{dependency_name}': {error}"))?;
+                                .map_err(|error| crate::aco_error!(51077, "cannot check out fetched revision for '{dependency_name}': {error}"))?;
                         }
                     }
                     if !status.success() {
-                        return Err(miette::miette!(
+                        return Err(crate::aco_error!(
+                            51081,
                             "installed Git dependency '{dependency_name}' does not match pinned revision {revision}"
                         ));
                     }
@@ -1084,7 +1145,10 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
         ));
         if temporary.exists() {
             fs::remove_dir_all(&temporary).map_err(|error| {
-                miette::miette!("failed to clear temporary dependency directory: {error}")
+                crate::aco_error!(
+                    51101,
+                    "failed to clear temporary dependency directory: {error}"
+                )
             })?;
         }
         let clone = Command::new("git")
@@ -1095,11 +1159,12 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
             .arg(&temporary)
             .status()
             .map_err(|error| {
-                miette::miette!("failed to run Git; install Git and retry: {error}")
+                crate::aco_error!(51112, "failed to run Git; install Git and retry: {error}")
             })?;
         if !clone.success() {
             let _ = fs::remove_dir_all(&temporary);
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                51116,
                 "Git clone failed for dependency '{dependency_name}' from '{repository}'"
             ));
         }
@@ -1113,7 +1178,10 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
                 .args(["checkout", "--quiet", "--detach", rev])
                 .status()
                 .map_err(|error| {
-                    miette::miette!("failed to run Git checkout for '{dependency_name}': {error}")
+                    crate::aco_error!(
+                        51130,
+                        "failed to run Git checkout for '{dependency_name}': {error}"
+                    )
                 })?;
             if !checkout.success() {
                 let fetch = Command::new("git")
@@ -1122,13 +1190,15 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
                     .args(["fetch", "--quiet", "origin", rev])
                     .status()
                     .map_err(|error| {
-                        miette::miette!(
+                        crate::aco_error!(
+                            51139,
                             "failed to fetch Git revision '{rev}' for '{dependency_name}': {error}"
                         )
                     })?;
                 if !fetch.success() {
                     let _ = fs::remove_dir_all(&temporary);
-                    return Err(miette::miette!(
+                    return Err(crate::aco_error!(
+                        51145,
                         "Git revision '{rev}' for dependency '{dependency_name}' was not found or could not be fetched"
                     ));
                 }
@@ -1137,10 +1207,11 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
                     .arg(&temporary)
                     .args(["checkout", "--quiet", "--detach", "FETCH_HEAD"])
                     .status()
-                    .map_err(|error| miette::miette!("failed to check out fetched Git revision for '{dependency_name}': {error}"))?;
+                    .map_err(|error| crate::aco_error!(51154, "failed to check out fetched Git revision for '{dependency_name}': {error}"))?;
                 if !checkout.success() {
                     let _ = fs::remove_dir_all(&temporary);
-                    return Err(miette::miette!(
+                    return Err(crate::aco_error!(
+                        51157,
                         "could not check out Git revision '{rev}' for dependency '{dependency_name}'"
                     ));
                 }
@@ -1151,7 +1222,8 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
             Ok(manifest) => manifest,
             Err(error) => {
                 let _ = fs::remove_dir_all(&temporary);
-                return Err(miette::miette!(
+                return Err(crate::aco_error!(
+                    51168,
                     "repository '{repository}' for dependency '{dependency_name}' is not an Alaco package: {error}"
                 ));
             }
@@ -1159,7 +1231,8 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
         let actual_name = child_manifest.name.replace('-', "_");
         if actual_name != install_name {
             let _ = fs::remove_dir_all(&temporary);
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                51176,
                 "dependency '{dependency_name}' points to package '{}'; dependency key and package name must match after hyphen normalization",
                 child_manifest.name
             ));
@@ -1170,11 +1243,15 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
             .args(["rev-parse", "HEAD"])
             .output()
             .map_err(|error| {
-                miette::miette!("failed to read Git revision for '{dependency_name}': {error}")
+                crate::aco_error!(
+                    51187,
+                    "failed to read Git revision for '{dependency_name}': {error}"
+                )
             })?;
         if !revision_output.status.success() {
             let _ = fs::remove_dir_all(&temporary);
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                51191,
                 "could not determine the Git revision for dependency '{dependency_name}'"
             ));
         }
@@ -1186,7 +1263,8 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
 
         fs::rename(&temporary, &destination).map_err(|error| {
             let _ = fs::remove_dir_all(&temporary);
-            miette::miette!(
+            crate::aco_error!(
+                51203,
                 "failed to install dependency '{dependency_name}' into '{}': {error}",
                 destination.display()
             )
@@ -1198,7 +1276,8 @@ fn install_git_dependency_tree(package_root: &Path, active: &mut Vec<String>) ->
     }
 
     fs::write(&manifest_path, manifest_source).map_err(|error| {
-        miette::miette!(
+        crate::aco_error!(
+            51215,
             "failed to pin dependency revisions in '{}': {error}",
             manifest_path.display()
         )
@@ -1234,9 +1313,10 @@ fn pin_git_dependency_revision(
             continue;
         }
         let open = line.find('{').expect("checked above");
-        let close = line.rfind('}').ok_or_else(|| miette::miette!("dependency '{dependency_name}' must use a single-line inline table so Alaco can pin its Git revision"))?;
+        let close = line.rfind('}').ok_or_else(|| crate::aco_error!(51251, "dependency '{dependency_name}' must use a single-line inline table so Alaco can pin its Git revision"))?;
         if close < open {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                51253,
                 "invalid inline dependency table for '{dependency_name}'"
             ));
         }
@@ -1289,7 +1369,8 @@ fn pin_git_dependency_revision(
         );
         return Ok(output.join("\n") + "\n");
     }
-    Err(miette::miette!(
+    Err(crate::aco_error!(
+        51306,
         "dependency '{dependency_name}' was not found in [dependencies] or [dev-dependencies] while pinning its Git revision"
     ))
 }
@@ -1348,7 +1429,8 @@ fn test(
         tests.retain(|test| test.to_string_lossy().contains(filter));
     }
     if tests.is_empty() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            51365,
             "no .aco tests found in '{}'; add test programs to tests/ or pass a test file",
             path.display()
         ));
@@ -1378,7 +1460,8 @@ fn test(
         let output = test_output_path(test_file);
         if let Some(parent) = output.parent() {
             fs::create_dir_all(parent).map_err(|error| {
-                miette::miette!(
+                crate::aco_error!(
+                    51395,
                     "failed to create test output directory '{}': {error}",
                     parent.display()
                 )
@@ -1391,7 +1474,11 @@ fn test(
             let result = Command::new(executable_path(&output))
                 .output()
                 .map_err(|error| {
-                    miette::miette!("failed to run test '{}': {error}", test_file.display())
+                    crate::aco_error!(
+                        51408,
+                        "failed to run test '{}': {error}",
+                        test_file.display()
+                    )
                 })?;
             Ok(result)
         })();
@@ -1447,7 +1534,10 @@ fn run_test_hook(file: &Path, label: &str) -> Result<bool> {
     let output = test_output_path(file);
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent).map_err(|error| {
-            miette::miette!("failed to create test hook output directory: {error}")
+            crate::aco_error!(
+                51464,
+                "failed to create test hook output directory: {error}"
+            )
         })?;
     }
     let result = (|| -> Result<std::process::Output> {
@@ -1455,7 +1545,11 @@ fn run_test_hook(file: &Path, label: &str) -> Result<bool> {
         Command::new(executable_path(&output))
             .output()
             .map_err(|error| {
-                miette::miette!("failed to run {label} hook '{}': {error}", file.display())
+                crate::aco_error!(
+                    51472,
+                    "failed to run {label} hook '{}': {error}",
+                    file.display()
+                )
             })
     })();
     cleanup(&output);
@@ -1495,7 +1589,8 @@ fn run_test_hook(file: &Path, label: &str) -> Result<bool> {
 fn discover_tests(path: &Path) -> Result<Vec<PathBuf>> {
     if path.is_file() {
         if path.extension().and_then(|extension| extension.to_str()) != Some("aco") {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                51512,
                 "test file must use the .aco extension: '{}'",
                 path.display()
             ));
@@ -1504,7 +1599,8 @@ fn discover_tests(path: &Path) -> Result<Vec<PathBuf>> {
     }
 
     if !path.is_dir() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            51521,
             "test path '{}' does not exist or is not a directory",
             path.display()
         ));
@@ -1518,18 +1614,27 @@ fn discover_tests(path: &Path) -> Result<Vec<PathBuf>> {
 
 fn collect_test_files(path: &Path, tests: &mut Vec<PathBuf>) -> Result<()> {
     let entries = fs::read_dir(path).map_err(|error| {
-        miette::miette!(
+        crate::aco_error!(
+            51535,
             "failed to read test directory '{}': {error}",
             path.display()
         )
     })?;
     for entry in entries {
         let entry = entry.map_err(|error| {
-            miette::miette!("failed to read an entry in '{}': {error}", path.display())
+            crate::aco_error!(
+                51542,
+                "failed to read an entry in '{}': {error}",
+                path.display()
+            )
         })?;
         let entry_path = entry.path();
         let file_type = entry.file_type().map_err(|error| {
-            miette::miette!("failed to inspect '{}': {error}", entry_path.display())
+            crate::aco_error!(
+                51546,
+                "failed to inspect '{}': {error}",
+                entry_path.display()
+            )
         })?;
         if file_type.is_dir() {
             collect_test_files(&entry_path, tests)?;
@@ -1576,7 +1681,8 @@ fn clean() -> Result<ExitCode> {
 fn clean_target(target: &Path) -> Result<ExitCode> {
     if target.exists() {
         fs::remove_dir_all(target).map_err(|error| {
-            miette::miette!(
+            crate::aco_error!(
+                51593,
                 "failed to remove build directory '{}': {error}",
                 target.display()
             )
@@ -1622,8 +1728,9 @@ fn format_file(file: &Path, check_only: bool) -> Result<ExitCode> {
         println!("  {} {} needs formatting", red("✗"), file.display());
         return Ok(ExitCode::FAILURE);
     }
-    fs::write(file, formatted)
-        .map_err(|error| miette::miette!("failed to write '{}': {error}", file.display()))?;
+    fs::write(file, formatted).map_err(|error| {
+        crate::aco_error!(51640, "failed to write '{}': {error}", file.display())
+    })?;
     println!("  {} Formatted {}", green("✓"), file.display());
     Ok(ExitCode::SUCCESS)
 }
@@ -1640,7 +1747,8 @@ fn transpile(file: &Path, requested_output: Option<&Path>) -> Result<ExitCode> {
         .filter(|parent| !parent.as_os_str().is_empty())
     {
         fs::create_dir_all(parent).map_err(|error| {
-            miette::miette!(
+            crate::aco_error!(
+                51657,
                 "failed to create output directory '{}': {error}",
                 parent.display()
             )
@@ -1651,7 +1759,8 @@ fn transpile(file: &Path, requested_output: Option<&Path>) -> Result<ExitCode> {
     println!("  {} {}", bold("Transpiling"), file.display());
     let javascript = Compiler::transpile_javascript(&source, &filename)?;
     fs::write(&output, javascript).map_err(|error| {
-        miette::miette!(
+        crate::aco_error!(
+            51668,
             "failed to write generated JavaScript to '{}': {error}",
             output.display()
         )
@@ -1700,7 +1809,8 @@ fn build(file: &Path, requested_output: Option<&Path>) -> Result<ExitCode> {
         .filter(|parent| !parent.as_os_str().is_empty())
     {
         fs::create_dir_all(parent).map_err(|error| {
-            miette::miette!(
+            crate::aco_error!(
+                51717,
                 "failed to create output directory '{}': {error}",
                 parent.display()
             )
@@ -1738,7 +1848,8 @@ fn run(file: &Path, args: &[OsString]) -> Result<ExitCode> {
         .filter(|parent| !parent.as_os_str().is_empty())
     {
         fs::create_dir_all(parent).map_err(|error| {
-            miette::miette!(
+            crate::aco_error!(
+                51755,
                 "failed to create output directory '{}': {error}",
                 parent.display()
             )
@@ -1767,7 +1878,9 @@ fn run(file: &Path, args: &[OsString]) -> Result<ExitCode> {
     let status = Command::new(&executable)
         .args(args)
         .status()
-        .map_err(|error| miette::miette!("failed to run '{}': {error}", executable.display()));
+        .map_err(|error| {
+            crate::aco_error!(51784, "failed to run '{}': {error}", executable.display())
+        });
 
     cleanup(&output);
 
@@ -1787,14 +1900,15 @@ fn run(file: &Path, args: &[OsString]) -> Result<ExitCode> {
 
 fn read_source(file: &Path) -> Result<String> {
     if file.extension().and_then(|extension| extension.to_str()) != Some("aco") {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            51804,
             "expected an Alaco source file (.aco), got '{}'",
             file.display()
         ));
     }
 
     fs::read_to_string(file)
-        .map_err(|error| miette::miette!("failed to read '{}': {error}", file.display()))
+        .map_err(|error| crate::aco_error!(51811, "failed to read '{}': {error}", file.display()))
 }
 
 fn manifest_for_source(file: &Path) -> Result<Option<crate::manifest::Manifest>> {

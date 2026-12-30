@@ -1521,7 +1521,23 @@ fn diagnostics_for(source: &str, uri: &str) -> Vec<Value> {
     }
     match Compiler::check(source, &uri_to_path(uri)) {
         Ok(()) => Vec::new(),
-        Err(report) => report.chain().find_map(|cause| cause.downcast_ref::<AlacoError>()).map(|error| vec![diagnostic_from_error(error, source)]).unwrap_or_else(|| vec![json!({"range":span_range(source,source.len(),source.len()),"severity":1,"source":"alaco","code":"alaco::internal","message":report.to_string()})]),
+        Err(report) => {
+            if let Some(error) = report
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<AlacoError>())
+            {
+                vec![diagnostic_from_error(error, source)]
+            } else if let Some(error) = report
+                .chain()
+                .find_map(|cause| cause.downcast_ref::<crate::error::MessageError>())
+            {
+                vec![diagnostic_from_message_error(error, source)]
+            } else {
+                vec![
+                    json!({"range":span_range(source,source.len(),source.len()),"severity":1,"source":"alaco","code":"ACOE99999","message":report.to_string()}),
+                ]
+            }
+        }
     }
 }
 
@@ -1530,7 +1546,7 @@ fn diagnostic_from_error(error: &AlacoError, source: &str) -> Value {
     let code = diagnostic
         .code()
         .map(|code| code.to_string())
-        .unwrap_or_else(|| "alaco::error".into());
+        .unwrap_or_else(|| "ACOE99999".into());
     let span = diagnostic
         .labels()
         .and_then(|mut labels| labels.next())
@@ -1542,6 +1558,21 @@ fn diagnostic_from_error(error: &AlacoError, source: &str) -> Value {
         .unwrap_or((source.len(), source.len()));
     let (start, end) = span;
     json!({"range":span_range(source,start,end),"severity":1,"source":"alaco","code":code,"message":error.to_string(),"data":{"help":error.explanation().map(|(_,fix)|fix)}})
+}
+
+fn diagnostic_from_message_error(error: &crate::error::MessageError, source: &str) -> Value {
+    let diagnostic: &dyn Diagnostic = error;
+    let code = diagnostic
+        .code()
+        .map(|code| code.to_string())
+        .unwrap_or_else(|| "ACOE99999".into());
+    json!({
+        "range": span_range(source, source.len(), source.len()),
+        "severity": 1,
+        "source": "alaco",
+        "code": code,
+        "message": error.to_string()
+    })
 }
 
 fn fallback_diagnostic_range(error: &AlacoError, source: &str) -> Option<(usize, usize)> {
@@ -2259,7 +2290,7 @@ mod tests {
     fn diagnostics_without_labels_do_not_point_to_the_start_of_the_file() {
         let source = "fn helper() {}\n";
         let missing_main = diagnostic_from_error(&AlacoError::MissingMain, source);
-        assert_eq!(missing_main["code"], "alaco::analysis::missing_main");
+        assert_eq!(missing_main["code"], "ACOE00021");
         assert_eq!(missing_main["range"]["start"]["line"], 1);
         assert_eq!(missing_main["range"]["start"]["character"], 0);
 
@@ -2269,6 +2300,13 @@ mod tests {
         let diagnostic = diagnostic_from_error(&invariant, "abcdefgh");
         assert_eq!(diagnostic["range"]["start"]["character"], 3);
         assert_eq!(diagnostic["range"]["end"]["character"], 7);
+
+        let report = crate::error::message_report(20001, "registry test error".into());
+        let message_error = report
+            .downcast_ref::<crate::error::MessageError>()
+            .expect("message report should retain its typed diagnostic");
+        let message_diagnostic = diagnostic_from_message_error(message_error, source);
+        assert_eq!(message_diagnostic["code"], "ACOE20001");
     }
 
     #[test]

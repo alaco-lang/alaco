@@ -19,7 +19,8 @@ pub fn discover(start: &Path) -> Result<Option<(PathBuf, Manifest)>> {
             .unwrap_or_else(|| Path::new("."))
     };
     let mut directory = directory.canonicalize().map_err(|error| {
-        miette::miette!(
+        crate::aco_error!(
+            10022,
             "cannot resolve package directory '{}': {error}",
             directory.display()
         )
@@ -29,7 +30,8 @@ pub fn discover(start: &Path) -> Result<Option<(PathBuf, Manifest)>> {
         if manifest_path.is_file() {
             let manifest = Manifest::parse(
                 &std::fs::read_to_string(&manifest_path).map_err(|error| {
-                    miette::miette!(
+                    crate::aco_error!(
+                        10032,
                         "cannot read workspace manifest '{}': {error}",
                         manifest_path.display()
                     )
@@ -49,7 +51,8 @@ pub fn discover(start: &Path) -> Result<Option<(PathBuf, Manifest)>> {
 
 pub fn members(root: &Path, workspace: &WorkspaceConfig) -> Result<Vec<(PathBuf, Manifest)>> {
     let canonical_root = root.canonicalize().map_err(|error| {
-        miette::miette!(
+        crate::aco_error!(
+            10052,
             "cannot resolve workspace root '{}': {error}",
             root.display()
         )
@@ -62,13 +65,15 @@ pub fn members(root: &Path, workspace: &WorkspaceConfig) -> Result<Vec<(PathBuf,
                 continue;
             }
             for entry in std::fs::read_dir(&parent).map_err(|error| {
-                miette::miette!(
+                crate::aco_error!(
+                    10065,
                     "cannot enumerate workspace member directory '{}': {error}",
                     parent.display()
                 )
             })? {
-                let entry = entry
-                    .map_err(|error| miette::miette!("cannot read workspace member: {error}"))?;
+                let entry = entry.map_err(|error| {
+                    crate::aco_error!(10071, "cannot read workspace member: {error}")
+                })?;
                 if entry.path().join("Alaco.toml").is_file() {
                     paths.insert(entry.path());
                 }
@@ -97,13 +102,15 @@ pub fn members(root: &Path, workspace: &WorkspaceConfig) -> Result<Vec<(PathBuf,
             continue;
         }
         let canonical = path.canonicalize().map_err(|error| {
-            miette::miette!(
+            crate::aco_error!(
+                10100,
                 "workspace member '{}' does not exist: {error}",
                 path.display()
             )
         })?;
         if !canonical.starts_with(&canonical_root) {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                10106,
                 "workspace member '{}' escapes the workspace root",
                 path.display()
             ));
@@ -111,7 +118,8 @@ pub fn members(root: &Path, workspace: &WorkspaceConfig) -> Result<Vec<(PathBuf,
         let manifest_path = canonical.join("Alaco.toml");
         let manifest = Manifest::load(&manifest_path)?;
         if !names.insert(manifest.name.clone()) {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                10114,
                 "workspace contains duplicate package name '{}'",
                 manifest.name
             ));

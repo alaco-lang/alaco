@@ -23,10 +23,13 @@ struct LockedPackage {
 
 pub fn write_for_current_package(check_only: bool) -> Result<ExitCode> {
     if !check_only && std::env::var_os("ALACO_LOCKED").is_some() {
-        return Err(miette::miette!("locked mode forbids rewriting Alaco.lock"));
+        return Err(crate::aco_error!(
+            60026,
+            "locked mode forbids rewriting Alaco.lock"
+        ));
     }
     let current = std::env::current_dir()
-        .map_err(|error| miette::miette!("cannot determine current directory: {error}"))?;
+        .map_err(|error| crate::aco_error!(60031, "cannot determine current directory: {error}"))?;
     let (root, manifest) = if let Some((workspace_root, workspace_manifest)) =
         crate::pkg::workspace::discover(&current)?
     {
@@ -41,7 +44,8 @@ pub fn write_for_current_package(check_only: bool) -> Result<ExitCode> {
     let destination = root.join("Alaco.lock");
     if check_only {
         let existing = std::fs::read_to_string(&destination).map_err(|error| {
-            miette::miette!(
+            crate::aco_error!(
+                60046,
                 "cannot read '{}': {error}; run `alaco pkg lock`",
                 destination.display()
             )
@@ -55,10 +59,11 @@ pub fn write_for_current_package(check_only: bool) -> Result<ExitCode> {
     }
     let temporary = root.join(format!(".Alaco.lock.{}.tmp", std::process::id()));
     std::fs::write(&temporary, contents)
-        .map_err(|error| miette::miette!("cannot write temporary lockfile: {error}"))?;
+        .map_err(|error| crate::aco_error!(60060, "cannot write temporary lockfile: {error}"))?;
     if let Err(error) = std::fs::rename(&temporary, &destination) {
         let _ = std::fs::remove_file(&temporary);
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            60063,
             "cannot replace '{}': {error}",
             destination.display()
         ));
@@ -82,21 +87,23 @@ pub fn verify_if_present(root: &Path, manifest: &Manifest) -> Result<()> {
     let path = lock_root.join("Alaco.lock");
     if !path.is_file() {
         if std::env::var_os("ALACO_LOCKED").is_some() {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                60087,
                 "locked mode requires an existing Alaco.lock; run `alaco pkg lock` first"
             ));
         }
         return Ok(());
     }
     let existing = std::fs::read_to_string(&path)
-        .map_err(|error| miette::miette!("cannot read '{}': {error}", path.display()))?;
+        .map_err(|error| crate::aco_error!(60094, "cannot read '{}': {error}", path.display()))?;
     let manifest_hash = workspace_manifest_hash(&lock_root, &lock_manifest)?;
     let expected = render_lockfile(
         &resolve_workspace_graph(&lock_root, &lock_manifest)?,
         &manifest_hash,
     );
     if existing != expected {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            60101,
             "Alaco.lock does not match Alaco.toml or the installed dependency revisions/checksums; run `alaco pkg lock`"
         ));
     }
@@ -137,13 +144,15 @@ fn visit_package(
     visiting: &mut HashSet<PathBuf>,
 ) -> Result<()> {
     let canonical = package_root.canonicalize().map_err(|error| {
-        miette::miette!(
+        crate::aco_error!(
+            60142,
             "cannot resolve package directory '{}': {error}",
             package_root.display()
         )
     })?;
     if !visiting.insert(canonical.clone()) {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            60148,
             "cyclic package dependency detected while locking '{}'",
             package_root.display()
         ));
@@ -154,23 +163,29 @@ fn visit_package(
         let dependency_manifest_path = dependency_root.join("Alaco.toml");
         let dependency_manifest = Manifest::load(&dependency_manifest_path)?;
         if dependency_manifest.name.replace('-', "_") != dependency_name.replace('-', "_") {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                60159,
                 "dependency key '{dependency_name}' points to package '{}'; names must match after hyphen normalization",
                 dependency_manifest.name
             ));
         }
         if let Some(requirement) = &spec.version {
             let requirement = semver::VersionReq::parse(requirement).map_err(|error| {
-                miette::miette!("invalid version requirement for '{dependency_name}': {error}")
+                crate::aco_error!(
+                    60166,
+                    "invalid version requirement for '{dependency_name}': {error}"
+                )
             })?;
             let version =
                 semver::Version::parse(&dependency_manifest.version).map_err(|error| {
-                    miette::miette!(
+                    crate::aco_error!(
+                        60170,
                         "installed dependency '{dependency_name}' has invalid version: {error}"
                     )
                 })?;
             if !requirement.matches(&version) {
-                return Err(miette::miette!(
+                return Err(crate::aco_error!(
+                    60175,
                     "installed dependency '{dependency_name}' is v{}, which does not satisfy '{requirement}'",
                     dependency_manifest.version
                 ));
@@ -186,14 +201,15 @@ fn visit_package(
                     .as_deref()
                     .filter(|value| !value.is_empty())
                     .ok_or_else(|| {
-                        miette::miette!(
+                        crate::aco_error!(60191,
                             "Git dependency '{}' has no pinned revision; run `alaco pkg update {dependency_name}` again",
                             dependency_name
                         )
                     })?;
                 let actual = git_revision(&dependency_root)?;
                 if actual != revision {
-                    return Err(miette::miette!(
+                    return Err(crate::aco_error!(
+                        60198,
                         "Git dependency '{}' is checked out at {}, but Alaco.toml pins {}; reinstall it before locking",
                         dependency_name,
                         actual,
@@ -222,17 +238,18 @@ fn visit_package(
                 let metadata_path = dependency_root.join(".alaco-source.json");
                 let metadata: serde_json::Value = serde_json::from_slice(
                     &std::fs::read(&metadata_path).map_err(|error| {
-                        miette::miette!("registry dependency '{}' is missing source metadata: {error}", dependency_name)
+                        crate::aco_error!(60227, "registry dependency '{}' is missing source metadata: {error}", dependency_name)
                     })?,
                 )
-                .map_err(|error| miette::miette!("invalid source metadata for registry dependency '{dependency_name}': {error}"))?;
+                .map_err(|error| crate::aco_error!(60230, "invalid source metadata for registry dependency '{dependency_name}': {error}"))?;
                 let registry_url = metadata.get("url").and_then(serde_json::Value::as_str)
-                    .ok_or_else(|| miette::miette!("registry dependency '{dependency_name}' has no registry URL in its source metadata"))?;
+                    .ok_or_else(|| crate::aco_error!(60232, "registry dependency '{dependency_name}' has no registry URL in its source metadata"))?;
                 let checksum = metadata
                     .get("sha256")
                     .and_then(serde_json::Value::as_str)
                     .ok_or_else(|| {
-                        miette::miette!(
+                        crate::aco_error!(
+                            60237,
                             "registry dependency '{dependency_name}' has no archive checksum"
                         )
                     })?;
@@ -243,7 +260,8 @@ fn visit_package(
                 )
             }
             _ => {
-                return Err(miette::miette!(
+                return Err(crate::aco_error!(
+                    60248,
                     "dependency '{}' uses a version requirement, but no Alaco package registry is configured; use a Git or path dependency",
                     dependency_name
                 ));
@@ -311,16 +329,24 @@ fn dependency_identity(
     } else {
         let metadata: serde_json::Value = serde_json::from_slice(
             &std::fs::read(dependency_root.join(".alaco-source.json")).map_err(|error| {
-                miette::miette!("registry dependency '{name}' is missing source metadata: {error}")
+                crate::aco_error!(
+                    60316,
+                    "registry dependency '{name}' is missing source metadata: {error}"
+                )
             })?,
         )
         .map_err(|error| {
-            miette::miette!("invalid source metadata for registry dependency '{name}': {error}")
+            crate::aco_error!(
+                60322,
+                "invalid source metadata for registry dependency '{name}': {error}"
+            )
         })?;
         let url = metadata
             .get("url")
             .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| miette::miette!("registry dependency '{name}' has no source URL"))?;
+            .ok_or_else(|| {
+                crate::aco_error!(60327, "registry dependency '{name}' has no source URL")
+            })?;
         (format!("registry+{url}"), String::new())
     };
     Ok(format!(
@@ -345,13 +371,15 @@ fn dependency_directory(package_root: &Path, name: &str, spec: &DependencySpec) 
             .join("packages")
             .join(name.replace('-', "_"))
     } else {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            60352,
             "dependency '{}' cannot be locked without a Git URL or local path",
             name
         ));
     };
     if !directory.join("Alaco.toml").is_file() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            60358,
             "dependency '{}' is not installed at '{}'; install it before running `alaco pkg lock`",
             name,
             directory.display()
@@ -366,9 +394,10 @@ fn git_revision(directory: &Path) -> Result<String> {
         .arg(directory)
         .args(["rev-parse", "HEAD"])
         .output()
-        .map_err(|error| miette::miette!("failed to inspect Git dependency: {error}"))?;
+        .map_err(|error| crate::aco_error!(60373, "failed to inspect Git dependency: {error}"))?;
     if !output.status.success() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            60375,
             "'{}' is declared as a Git dependency but is not a Git checkout",
             directory.display()
         ));
@@ -442,7 +471,7 @@ fn workspace_manifest_hash(root: &Path, manifest: &Manifest) -> Result<String> {
         hasher.update(relative.to_string_lossy().as_bytes());
         hasher.update([0]);
         hasher.update(std::fs::read(&path).map_err(|error| {
-            miette::miette!("cannot read manifest '{}': {error}", path.display())
+            crate::aco_error!(60449, "cannot read manifest '{}': {error}", path.display())
         })?);
         hasher.update([0]);
     }

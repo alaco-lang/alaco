@@ -139,7 +139,7 @@ The standard library includes integer math, string composition, statistics, unit
 
 ## Compiler diagnostics
 
-The analyzer checks types before C++ generation and can suggest corrections for misspelled function names, module functions, and struct fields. Semantic diagnostics use stable `alaco::analysis::*` codes and highlight the relevant expression, declaration, parameter, field, or type name where source information is available. Missing-entry-point errors cannot point to a specific source span.
+The analyzer checks types before C++ generation and can suggest corrections for misspelled function names, module functions, and struct fields. Every Alaco diagnostic includes a unique `ACOE` error code, and source labels highlight the relevant expression, declaration, parameter, field, or type name where source information is available. Missing-entry-point errors point to the end of the file.
 
 ## Examples and tests
 

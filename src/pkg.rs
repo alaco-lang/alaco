@@ -71,14 +71,16 @@ fn add(
 ) -> Result<ExitCode> {
     ensure_mutable_project()?;
     if branch.is_some() && tag.is_some() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            30074,
             "a Git dependency cannot select both --branch and --tag"
         ));
     }
     let path = Path::new(source);
     if path.exists() {
         if branch.is_some() || tag.is_some() || rev.is_some() {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                30081,
                 "--branch, --tag, and --rev apply only to Git dependencies"
             ));
         }
@@ -93,7 +95,8 @@ fn add(
         return super::add_dependency(source, dev, optional, features, branch, tag, rev);
     }
     if branch.is_some() || tag.is_some() || rev.is_some() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            30096,
             "--branch, --tag, and --rev apply only to Git URLs"
         ));
     }
@@ -102,7 +105,7 @@ fn add(
 
 fn install() -> Result<ExitCode> {
     let root = std::env::current_dir()
-        .map_err(|error| miette::miette!("cannot determine current directory: {error}"))?;
+        .map_err(|error| crate::aco_error!(30105, "cannot determine current directory: {error}"))?;
     let manifest = crate::manifest::Manifest::load(&root.join("Alaco.toml"))?;
     if std::env::var_os("ALACO_LOCKED").is_some() {
         crate::lockfile::verify_if_present(&root, &manifest)?;
@@ -133,11 +136,15 @@ fn install() -> Result<ExitCode> {
 
 fn add_path(path: &Path, dev: bool, optional: bool, features: &[String]) -> Result<ExitCode> {
     let root = std::env::current_dir()
-        .map_err(|error| miette::miette!("cannot determine current directory: {error}"))?;
+        .map_err(|error| crate::aco_error!(30136, "cannot determine current directory: {error}"))?;
     let manifest_path = root.join("Alaco.toml");
     let manifest = crate::manifest::Manifest::load(&manifest_path)?;
     let dependency_root = path.canonicalize().map_err(|error| {
-        miette::miette!("cannot resolve local package '{}': {error}", path.display())
+        crate::aco_error!(
+            30140,
+            "cannot resolve local package '{}': {error}",
+            path.display()
+        )
     })?;
     let dependency_manifest = crate::manifest::Manifest::load(&dependency_root.join("Alaco.toml"))?;
     let name = dependency_manifest.name.replace('-', "_");
@@ -146,7 +153,8 @@ fn add_path(path: &Path, dev: bool, optional: bool, features: &[String]) -> Resu
         .keys()
         .any(|existing| existing.replace('-', "_") == name)
     {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            30149,
             "dependency '{name}' is already declared in Alaco.toml"
         ));
     }
@@ -171,8 +179,9 @@ fn add_path(path: &Path, dev: bool, optional: bool, features: &[String]) -> Resu
         fields.push_str(&format!(", features = {:?}", features));
     }
     let declaration = format!("{name} = {{ {fields} }}");
-    let source = std::fs::read_to_string(&manifest_path)
-        .map_err(|error| miette::miette!("cannot read '{}': {error}", manifest_path.display()))?;
+    let source = std::fs::read_to_string(&manifest_path).map_err(|error| {
+        crate::aco_error!(30175, "cannot read '{}': {error}", manifest_path.display())
+    })?;
     let updated = super::insert_dependency_in_section(
         &source,
         if dev {
@@ -218,7 +227,7 @@ fn list() -> Result<ExitCode> {
 
 fn tree() -> Result<ExitCode> {
     let root = std::env::current_dir()
-        .map_err(|error| miette::miette!("cannot determine current directory: {error}"))?;
+        .map_err(|error| crate::aco_error!(30221, "cannot determine current directory: {error}"))?;
     let manifest = crate::manifest::Manifest::load(&root.join("Alaco.toml"))?;
     println!("{} v{}", manifest.name, manifest.version);
     let mut active = HashSet::new();
@@ -273,9 +282,12 @@ fn remove(name: &str) -> Result<ExitCode> {
         .chain(manifest.dev_dependencies.keys())
         .find(|candidate| candidate.replace('-', "_") == name.replace('-', "_"))
         .cloned()
-        .ok_or_else(|| miette::miette!("dependency '{name}' is not declared in Alaco.toml"))?;
-    let source = std::fs::read_to_string(&manifest_path)
-        .map_err(|error| miette::miette!("cannot read '{}': {error}", manifest_path.display()))?;
+        .ok_or_else(|| {
+            crate::aco_error!(30276, "dependency '{name}' is not declared in Alaco.toml")
+        })?;
+    let source = std::fs::read_to_string(&manifest_path).map_err(|error| {
+        crate::aco_error!(30278, "cannot read '{}': {error}", manifest_path.display())
+    })?;
     let section = if manifest.dev_dependencies.contains_key(&actual_name) {
         "dev-dependencies"
     } else {
@@ -299,14 +311,16 @@ fn remove(name: &str) -> Result<ExitCode> {
     });
     if let (Some(package), Some(backup)) = (package_path.as_ref(), backup.as_ref()) {
         if backup.exists() {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                30302,
                 "a previous package-removal backup already exists at '{}'; inspect it before retrying",
                 backup.display()
             ));
         }
         if package.exists() {
-            std::fs::rename(package, backup)
-                .map_err(|error| miette::miette!("cannot stage package removal: {error}"))?;
+            std::fs::rename(package, backup).map_err(|error| {
+                crate::aco_error!(30309, "cannot stage package removal: {error}")
+            })?;
         }
     }
     if let Err(error) = write_atomic(&manifest_path, updated.as_bytes()) {
@@ -326,7 +340,8 @@ fn remove(name: &str) -> Result<ExitCode> {
         && backup.exists()
     {
         std::fs::remove_dir_all(&backup).map_err(|error| {
-            miette::miette!(
+            crate::aco_error!(
+                30329,
                 "dependency was removed, but backup cleanup failed for '{}': {error}",
                 backup.display()
             )
@@ -356,7 +371,8 @@ fn remove_dependency_declaration(source: &str, name: &str, section: &str) -> Res
         output.push(line);
     }
     if !removed {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            30359,
             "dependency '{name}' was not found in [{section}]"
         ));
     }
@@ -366,7 +382,7 @@ fn remove_dependency_declaration(source: &str, name: &str, section: &str) -> Res
 fn update(package: Option<&str>) -> Result<ExitCode> {
     ensure_mutable_project()?;
     let root = std::env::current_dir()
-        .map_err(|error| miette::miette!("cannot determine current directory: {error}"))?;
+        .map_err(|error| crate::aco_error!(30369, "cannot determine current directory: {error}"))?;
     let manifest_path = root.join("Alaco.toml");
     let manifest = crate::manifest::Manifest::load(&manifest_path)?;
     let dependencies = manifest.effective_all_dependencies();
@@ -378,10 +394,11 @@ fn update(package: Option<&str>) -> Result<ExitCode> {
         .map(|(name, spec)| (name.clone(), spec.clone()))
         .collect::<Vec<_>>();
     if selected.is_empty() {
-        return Err(miette::miette!("no matching dependency was found"));
+        return Err(crate::aco_error!(30381, "no matching dependency was found"));
     }
-    let original_source = std::fs::read_to_string(&manifest_path)
-        .map_err(|error| miette::miette!("cannot read '{}': {error}", manifest_path.display()))?;
+    let original_source = std::fs::read_to_string(&manifest_path).map_err(|error| {
+        crate::aco_error!(30384, "cannot read '{}': {error}", manifest_path.display())
+    })?;
     let mut source = original_source.clone();
     let mut changed = 0usize;
     let mut git_updates = Vec::<(PathBuf, String, PathBuf, bool)>::new();
@@ -394,13 +411,15 @@ fn update(package: Option<&str>) -> Result<ExitCode> {
                     continue;
                 }
                 if std::env::var_os("ALACO_OFFLINE").is_some() {
-                    return Err(miette::miette!(
+                    return Err(crate::aco_error!(
+                        30397,
                         "offline mode: cannot update Git dependency '{name}'"
                     ));
                 }
                 let path = root.join(".alaco/packages").join(name.replace('-', "_"));
                 if !path.join(".git").exists() {
-                    return Err(miette::miette!(
+                    return Err(crate::aco_error!(
+                        30403,
                         "Git dependency '{name}' is not installed at '{}'",
                         path.display()
                     ));
@@ -415,9 +434,12 @@ fn update(package: Option<&str>) -> Result<ExitCode> {
                     .arg(&path)
                     .args(["fetch", "--quiet", "origin", "--tags"])
                     .status()
-                    .map_err(|error| miette::miette!("failed to run Git for '{name}': {error}"))?;
+                    .map_err(|error| {
+                        crate::aco_error!(30419, "failed to run Git for '{name}': {error}")
+                    })?;
                 if !fetch.success() {
-                    return Err(miette::miette!(
+                    return Err(crate::aco_error!(
+                        30422,
                         "failed to fetch updates for dependency '{name}'"
                     ));
                 }
@@ -432,12 +454,14 @@ fn update(package: Option<&str>) -> Result<ExitCode> {
                         .args(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
                         .output()
                         .map_err(|error| {
-                            miette::miette!(
+                            crate::aco_error!(
+                                30437,
                                 "failed to inspect default branch for '{name}': {error}"
                             )
                         })?;
                     if !remote_head.status.success() {
-                        return Err(miette::miette!(
+                        return Err(crate::aco_error!(
+                            30442,
                             "remote '{repository}' does not advertise origin/HEAD; configure its default branch and retry"
                         ));
                     }
@@ -451,10 +475,14 @@ fn update(package: Option<&str>) -> Result<ExitCode> {
                     .args(["rev-parse", &reference])
                     .output()
                     .map_err(|error| {
-                        miette::miette!("failed to resolve updated revision for '{name}': {error}")
+                        crate::aco_error!(
+                            30456,
+                            "failed to resolve updated revision for '{name}': {error}"
+                        )
                     })?;
                 if !revision.status.success() {
-                    return Err(miette::miette!(
+                    return Err(crate::aco_error!(
+                        30461,
                         "cannot resolve updated revision for dependency '{name}'"
                     ));
                 }
@@ -464,7 +492,8 @@ fn update(package: Option<&str>) -> Result<ExitCode> {
                 let nested_backup =
                     path.join(format!(".alaco/packages-backup-{}", std::process::id()));
                 if nested_backup.exists() {
-                    return Err(miette::miette!(
+                    return Err(crate::aco_error!(
+                        30471,
                         "a previous nested dependency backup exists at '{}'; inspect it before updating",
                         nested_backup.display()
                     ));
@@ -482,16 +511,20 @@ fn update(package: Option<&str>) -> Result<ExitCode> {
                     .args(["checkout", "--quiet", "--detach", &revision])
                     .status()
                     .map_err(|error| {
-                        miette::miette!("failed to check out update for '{name}': {error}")
+                        crate::aco_error!(30489, "failed to check out update for '{name}': {error}")
                     })?;
                 if !checkout.success() {
-                    return Err(miette::miette!(
+                    return Err(crate::aco_error!(
+                        30492,
                         "failed to check out updated revision for '{name}'"
                     ));
                 }
                 if nested.exists() {
                     std::fs::rename(&nested, &nested_backup).map_err(|error| {
-                        miette::miette!("cannot stage nested dependencies for '{name}': {error}")
+                        crate::aco_error!(
+                            30498,
+                            "cannot stage nested dependencies for '{name}': {error}"
+                        )
                     })?;
                 }
                 write_dependency_features(&path, &spec)?;
@@ -514,7 +547,8 @@ fn update(package: Option<&str>) -> Result<ExitCode> {
         }
         write_atomic(&manifest_path, source.as_bytes())?;
         if crate::lockfile::write_for_current_package(false)? != ExitCode::SUCCESS {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                30521,
                 "dependency updates completed, but Alaco.lock could not be refreshed"
             ));
         }
@@ -549,7 +583,8 @@ fn update(package: Option<&str>) -> Result<ExitCode> {
     for (_, _, backup, _) in git_updates {
         if backup.exists() {
             std::fs::remove_dir_all(&backup).map_err(|error| {
-                miette::miette!(
+                crate::aco_error!(
+                    30556,
                     "updates succeeded, but cannot remove nested dependency backup '{}': {error}",
                     backup.display()
                 )
@@ -600,10 +635,11 @@ fn outdated() -> Result<ExitCode> {
             command.args(["ls-remote", repository]);
             command.args(&remote_refs);
             let remote = command.output().map_err(|error| {
-                miette::miette!("failed to query Git remote for '{name}': {error}")
+                crate::aco_error!(30607, "failed to query Git remote for '{name}': {error}")
             })?;
             if !remote.status.success() {
-                return Err(miette::miette!(
+                return Err(crate::aco_error!(
+                    30610,
                     "failed to query Git remote for dependency '{name}'"
                 ));
             }
@@ -677,9 +713,10 @@ fn git_output(directory: &Path, args: &[&str]) -> Result<String> {
         .arg(directory)
         .args(args)
         .output()
-        .map_err(|error| miette::miette!("failed to run Git: {error}"))?;
+        .map_err(|error| crate::aco_error!(30684, "failed to run Git: {error}"))?;
     if !output.status.success() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            30686,
             "Git {} failed in '{}'",
             args.join(" "),
             directory.display()
@@ -690,21 +727,24 @@ fn git_output(directory: &Path, args: &[&str]) -> Result<String> {
 
 fn audit() -> Result<ExitCode> {
     let root = std::env::current_dir()
-        .map_err(|error| miette::miette!("cannot determine current directory: {error}"))?;
+        .map_err(|error| crate::aco_error!(30697, "cannot determine current directory: {error}"))?;
     let manifest = crate::manifest::Manifest::load(&root.join("Alaco.toml"))?;
     crate::lockfile::verify_if_present(&root, &manifest)?;
     let mut installed_packages = Vec::new();
     for (name, spec) in &manifest.effective_all_dependencies() {
-        let path = dependency_root(&root, name, spec)
-            .ok_or_else(|| miette::miette!("dependency '{name}' has no supported source"))?;
+        let path = dependency_root(&root, name, spec).ok_or_else(|| {
+            crate::aco_error!(30703, "dependency '{name}' has no supported source")
+        })?;
         if !path.join("Alaco.toml").is_file() {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                30705,
                 "dependency '{name}' is missing; run `alaco pkg add` or `alaco pkg update`"
             ));
         }
         let dependency = crate::manifest::Manifest::load(&path.join("Alaco.toml"))?;
         if dependency.name.replace('-', "_") != name.replace('-', "_") {
-            return Err(miette::miette!(
+            return Err(crate::aco_error!(
+                30711,
                 "dependency key '{name}' does not match installed package '{}'",
                 dependency.name
             ));
@@ -735,8 +775,9 @@ fn audit() -> Result<ExitCode> {
 fn documentation() -> Result<ExitCode> {
     let manifest = crate::manifest::Manifest::load(Path::new("Alaco.toml"))?;
     let output = PathBuf::from("target/doc").join(&manifest.name);
-    std::fs::create_dir_all(&output)
-        .map_err(|error| miette::miette!("cannot create '{}': {error}", output.display()))?;
+    std::fs::create_dir_all(&output).map_err(|error| {
+        crate::aco_error!(30743, "cannot create '{}': {error}", output.display())
+    })?;
     let readme = manifest
         .metadata
         .readme
@@ -745,7 +786,7 @@ fn documentation() -> Result<ExitCode> {
         .unwrap_or_else(|| PathBuf::from("README.md"));
     if readme.is_file() {
         std::fs::copy(&readme, output.join("README.md"))
-            .map_err(|error| miette::miette!("cannot copy package README: {error}"))?;
+            .map_err(|error| crate::aco_error!(30752, "cannot copy package README: {error}"))?;
     }
     let mut index = format!(
         "# {}\n\nVersion: {}\n\nEntry point: `{}`\n",
@@ -775,7 +816,7 @@ fn documentation() -> Result<ExitCode> {
         ));
     }
     std::fs::write(output.join("index.md"), index)
-        .map_err(|error| miette::miette!("cannot write package documentation: {error}"))?;
+        .map_err(|error| crate::aco_error!(30782, "cannot write package documentation: {error}"))?;
     let mut api = String::from("# API reference\n\n");
     let source_root = if Path::new("src").is_dir() {
         PathBuf::from("src")
@@ -784,7 +825,7 @@ fn documentation() -> Result<ExitCode> {
     };
     collect_api_docs(&source_root, &source_root, &mut api)?;
     std::fs::write(output.join("API.md"), api)
-        .map_err(|error| miette::miette!("cannot write API documentation: {error}"))?;
+        .map_err(|error| crate::aco_error!(30791, "cannot write API documentation: {error}"))?;
     println!("  Generated package documentation in {}", output.display());
     Ok(ExitCode::SUCCESS)
 }
@@ -792,13 +833,14 @@ fn documentation() -> Result<ExitCode> {
 fn collect_api_docs(root: &Path, directory: &Path, output: &mut String) -> Result<()> {
     let mut entries = std::fs::read_dir(directory)
         .map_err(|error| {
-            miette::miette!(
+            crate::aco_error!(
+                30799,
                 "cannot read source directory '{}': {error}",
                 directory.display()
             )
         })?
         .collect::<std::io::Result<Vec<_>>>()
-        .map_err(|error| miette::miette!("cannot enumerate source files: {error}"))?;
+        .map_err(|error| crate::aco_error!(30805, "cannot enumerate source files: {error}"))?;
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let path = entry.path();
@@ -809,8 +851,9 @@ fn collect_api_docs(root: &Path, directory: &Path, output: &mut String) -> Resul
         ) {
             continue;
         }
-        let metadata = std::fs::symlink_metadata(&path)
-            .map_err(|error| miette::miette!("cannot inspect '{}': {error}", path.display()))?;
+        let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
+            crate::aco_error!(30817, "cannot inspect '{}': {error}", path.display())
+        })?;
         if metadata.file_type().is_symlink() {
             continue;
         }
@@ -822,7 +865,11 @@ fn collect_api_docs(root: &Path, directory: &Path, output: &mut String) -> Resul
             continue;
         }
         let source = std::fs::read_to_string(&path).map_err(|error| {
-            miette::miette!("cannot read API source '{}': {error}", path.display())
+            crate::aco_error!(
+                30829,
+                "cannot read API source '{}': {error}",
+                path.display()
+            )
         })?;
         let mut docs = Vec::new();
         let mut module_written = false;
@@ -872,14 +919,15 @@ fn registry_config(command: RegistryCommand) -> Result<ExitCode> {
     let config_path = registry_config_path()?;
     let mut config = if config_path.is_file() {
         let source = std::fs::read_to_string(&config_path)
-            .map_err(|error| miette::miette!("cannot read registry config: {error}"))?;
+            .map_err(|error| crate::aco_error!(30879, "cannot read registry config: {error}"))?;
         toml::from_str::<toml::Value>(&source)
-            .map_err(|error| miette::miette!("invalid registry config: {error}"))?
+            .map_err(|error| crate::aco_error!(30881, "invalid registry config: {error}"))?
     } else {
         toml::Value::Table(toml::map::Map::new())
     };
     if !config.is_table() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            30886,
             "registry config must contain a TOML table at the root"
         ));
     }
@@ -898,7 +946,8 @@ fn registry_config(command: RegistryCommand) -> Result<ExitCode> {
     match command {
         RegistryCommand::Add { name, url, default } => {
             if name.is_empty() || !valid_registry_url(&url) {
-                return Err(miette::miette!(
+                return Err(crate::aco_error!(
+                    30905,
                     "registry names must be non-empty; remote registry URLs must use HTTPS (HTTP is allowed only for localhost development)"
                 ));
             }
@@ -925,7 +974,10 @@ fn registry_config(command: RegistryCommand) -> Result<ExitCode> {
         }
         RegistryCommand::Remove { name } => {
             if registries.remove(&name).is_none() {
-                return Err(miette::miette!("registry '{name}' is not configured"));
+                return Err(crate::aco_error!(
+                    30932,
+                    "registry '{name}' is not configured"
+                ));
             }
             println!("  Removed registry `{name}`");
             if config.get("default-registry").and_then(toml::Value::as_str) == Some(name.as_str()) {
@@ -937,7 +989,10 @@ fn registry_config(command: RegistryCommand) -> Result<ExitCode> {
         }
         RegistryCommand::SetDefault { name } => {
             if !registries.contains_key(&name) {
-                return Err(miette::miette!("registry '{name}' is not configured"));
+                return Err(crate::aco_error!(
+                    30944,
+                    "registry '{name}' is not configured"
+                ));
             }
             config
                 .as_table_mut()
@@ -948,8 +1003,9 @@ fn registry_config(command: RegistryCommand) -> Result<ExitCode> {
         RegistryCommand::Serve { .. } => unreachable!("serve is dispatched directly"),
     }
     if let Some(parent) = config_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| miette::miette!("cannot create registry config directory: {error}"))?;
+        std::fs::create_dir_all(parent).map_err(|error| {
+            crate::aco_error!(30956, "cannot create registry config directory: {error}")
+        })?;
     }
     write_atomic(
         &config_path,
@@ -976,13 +1032,17 @@ fn registry_add(source: &str, dev: bool, optional: bool, features: &[String]) ->
             .chars()
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
     {
-        return Err(miette::miette!("invalid package name '{name}'"));
+        return Err(crate::aco_error!(30984, "invalid package name '{name}'"));
     }
     let requirement = if requirement == "*" { "*" } else { requirement };
-    semver::VersionReq::parse(requirement)
-        .map_err(|error| miette::miette!("invalid version requirement '{requirement}': {error}"))?;
+    semver::VersionReq::parse(requirement).map_err(|error| {
+        crate::aco_error!(
+            30988,
+            "invalid version requirement '{requirement}': {error}"
+        )
+    })?;
     let root = std::env::current_dir()
-        .map_err(|error| miette::miette!("cannot determine current directory: {error}"))?;
+        .map_err(|error| crate::aco_error!(30991, "cannot determine current directory: {error}"))?;
     let manifest_path = root.join("Alaco.toml");
     let manifest = crate::manifest::Manifest::load(&manifest_path)?;
     if manifest
@@ -990,7 +1050,8 @@ fn registry_add(source: &str, dev: bool, optional: bool, features: &[String]) ->
         .keys()
         .any(|existing| existing.replace('-', "_") == name.replace('-', "_"))
     {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            30999,
             "dependency '{name}' is already declared in Alaco.toml"
         ));
     }
@@ -1016,8 +1077,9 @@ fn registry_add(source: &str, dev: bool, optional: bool, features: &[String]) ->
         fields.push_str(&format!(", features = {:?}", features));
     }
     let declaration = format!("{name} = {{ {fields} }}");
-    let source_text = std::fs::read_to_string(&manifest_path)
-        .map_err(|error| miette::miette!("cannot read '{}': {error}", manifest_path.display()))?;
+    let source_text = std::fs::read_to_string(&manifest_path).map_err(|error| {
+        crate::aco_error!(31026, "cannot read '{}': {error}", manifest_path.display())
+    })?;
     let updated = super::insert_dependency_in_section(
         &source_text,
         if dev {
@@ -1030,7 +1092,8 @@ fn registry_add(source: &str, dev: bool, optional: bool, features: &[String]) ->
     crate::manifest::Manifest::parse(&updated, &manifest_path)?;
     if let Err(error) = write_atomic(&manifest_path, updated.as_bytes()) {
         let _ = std::fs::remove_dir_all(&destination);
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            31039,
             "cannot update '{}': {error}",
             manifest_path.display()
         ));
@@ -1046,7 +1109,8 @@ fn registry_add(source: &str, dev: bool, optional: bool, features: &[String]) ->
 
 fn ensure_mutable_project() -> Result<()> {
     if std::env::var_os("ALACO_LOCKED").is_some() {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            31055,
             "locked mode forbids package changes that could update Alaco.lock"
         ));
     }
@@ -1058,8 +1122,9 @@ pub(super) fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
     {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| miette::miette!("cannot create '{}': {error}", parent.display()))?;
+        std::fs::create_dir_all(parent).map_err(|error| {
+            crate::aco_error!(31068, "cannot create '{}': {error}", parent.display())
+        })?;
     }
     let filename = path
         .file_name()
@@ -1068,7 +1133,8 @@ pub(super) fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
     let temporary = path.with_file_name(format!(".{filename}.{}.tmp", std::process::id()));
     if temporary.exists() {
         std::fs::remove_file(&temporary).map_err(|error| {
-            miette::miette!(
+            crate::aco_error!(
+                31077,
                 "cannot clear temporary file '{}': {error}",
                 temporary.display()
             )
@@ -1082,7 +1148,8 @@ pub(super) fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
     })();
     if let Err(error) = result {
         let _ = std::fs::remove_file(&temporary);
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            31091,
             "cannot atomically update '{}': {error}",
             path.display()
         ));
@@ -1096,10 +1163,12 @@ pub(super) fn write_dependency_features(
 ) -> Result<()> {
     let path = package_root.join(".alaco/features.json");
     let mut features = if path.is_file() {
-        let bytes = std::fs::read(&path)
-            .map_err(|error| miette::miette!("cannot read dependency feature settings: {error}"))?;
-        serde_json::from_slice::<serde_json::Value>(&bytes)
-            .map_err(|error| miette::miette!("invalid dependency feature settings: {error}"))?
+        let bytes = std::fs::read(&path).map_err(|error| {
+            crate::aco_error!(31106, "cannot read dependency feature settings: {error}")
+        })?;
+        serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|error| {
+            crate::aco_error!(31109, "invalid dependency feature settings: {error}")
+        })?
     } else {
         serde_json::json!({"features": [], "default_features": false})
     };
@@ -1136,7 +1205,7 @@ pub(super) fn write_dependency_features(
 
 fn why(package: &str) -> Result<ExitCode> {
     let root = std::env::current_dir()
-        .map_err(|error| miette::miette!("cannot determine current directory: {error}"))?;
+        .map_err(|error| crate::aco_error!(31146, "cannot determine current directory: {error}"))?;
     let manifest = crate::manifest::Manifest::load(&root.join("Alaco.toml"))?;
     let dependencies = manifest.effective_all_dependencies();
     if let Some(spec) = dependencies.get(package) {
@@ -1168,7 +1237,8 @@ fn why(package: &str) -> Result<ExitCode> {
             }
         }
     }
-    Err(miette::miette!(
+    Err(crate::aco_error!(
+        31178,
         "package '{package}' is not present in the resolved dependency graph"
     ))
 }
@@ -1188,15 +1258,17 @@ fn cache(command: CacheCommand) -> Result<ExitCode> {
             let mut verified = 0usize;
             let archives = root.join("archives");
             if archives.is_dir() {
-                for entry in std::fs::read_dir(&archives)
-                    .map_err(|error| miette::miette!("cannot read package cache: {error}"))?
-                {
-                    let entry = entry
-                        .map_err(|error| miette::miette!("cannot read cache entry: {error}"))?;
+                for entry in std::fs::read_dir(&archives).map_err(|error| {
+                    crate::aco_error!(31199, "cannot read package cache: {error}")
+                })? {
+                    let entry = entry.map_err(|error| {
+                        crate::aco_error!(31202, "cannot read cache entry: {error}")
+                    })?;
                     let expected = entry.file_name().to_string_lossy().into_owned();
                     let actual = registry::sha256_file(&entry.path())?;
                     if !actual.eq_ignore_ascii_case(&expected) {
-                        return Err(miette::miette!(
+                        return Err(crate::aco_error!(
+                            31206,
                             "cached package archive '{}' failed integrity verification",
                             entry.path().display()
                         ));
@@ -1213,7 +1285,11 @@ fn cache(command: CacheCommand) -> Result<ExitCode> {
         CacheCommand::Clean => {
             if root.exists() {
                 std::fs::remove_dir_all(&root).map_err(|error| {
-                    miette::miette!("cannot clean package cache '{}': {error}", root.display())
+                    crate::aco_error!(
+                        31223,
+                        "cannot clean package cache '{}': {error}",
+                        root.display()
+                    )
                 })?;
             }
             println!("  Cleaned package cache");
@@ -1229,15 +1305,18 @@ fn cache_usage(directory: &Path) -> Result<(usize, u64)> {
     let mut files = 0usize;
     let mut bytes = 0u64;
     for entry in std::fs::read_dir(directory).map_err(|error| {
-        miette::miette!(
+        crate::aco_error!(
+            31239,
             "cannot inspect package cache '{}': {error}",
             directory.display()
         )
     })? {
-        let entry =
-            entry.map_err(|error| miette::miette!("cannot read package cache entry: {error}"))?;
+        let entry = entry.map_err(|error| {
+            crate::aco_error!(31245, "cannot read package cache entry: {error}")
+        })?;
         let metadata = std::fs::symlink_metadata(entry.path()).map_err(|error| {
-            miette::miette!(
+            crate::aco_error!(
+                31247,
                 "cannot inspect cache entry '{}': {error}",
                 entry.path().display()
             )
@@ -1263,16 +1342,19 @@ fn verify_json_cache(directory: &Path) -> Result<usize> {
     }
     let mut verified = 0usize;
     for entry in std::fs::read_dir(directory).map_err(|error| {
-        miette::miette!(
+        crate::aco_error!(
+            31273,
             "cannot read cache metadata '{}': {error}",
             directory.display()
         )
     })? {
-        let entry =
-            entry.map_err(|error| miette::miette!("cannot read cache metadata entry: {error}"))?;
+        let entry = entry.map_err(|error| {
+            crate::aco_error!(31279, "cannot read cache metadata entry: {error}")
+        })?;
         let path = entry.path();
         let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
-            miette::miette!(
+            crate::aco_error!(
+                31282,
                 "cannot inspect cache metadata '{}': {error}",
                 path.display()
             )
@@ -1285,10 +1367,15 @@ fn verify_json_cache(directory: &Path) -> Result<usize> {
         } else if metadata.is_file()
             && path.extension().and_then(|extension| extension.to_str()) == Some("json")
         {
-            let bytes = std::fs::read(&path)
-                .map_err(|error| miette::miette!("cannot read cached metadata: {error}"))?;
+            let bytes = std::fs::read(&path).map_err(|error| {
+                crate::aco_error!(31296, "cannot read cached metadata: {error}")
+            })?;
             let _: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
-                miette::miette!("cached metadata '{}' is invalid: {error}", path.display())
+                crate::aco_error!(
+                    31298,
+                    "cached metadata '{}' is invalid: {error}",
+                    path.display()
+                )
             })?;
             verified += 1;
         }
@@ -1298,9 +1385,10 @@ fn verify_json_cache(directory: &Path) -> Result<usize> {
 
 fn workspace_command(command: WorkspaceCommand) -> Result<ExitCode> {
     let cwd = std::env::current_dir()
-        .map_err(|error| miette::miette!("cannot determine current directory: {error}"))?;
+        .map_err(|error| crate::aco_error!(31308, "cannot determine current directory: {error}"))?;
     let Some((root, manifest)) = workspace::discover(&cwd)? else {
-        return Err(miette::miette!(
+        return Err(crate::aco_error!(
+            31310,
             "no [workspace] manifest found in this directory or its parents"
         ));
     };
@@ -1332,7 +1420,8 @@ fn workspace_command(command: WorkspaceCommand) -> Result<ExitCode> {
                 .collect::<HashSet<_>>();
             for default_member in &config.default_members {
                 if !member_paths.contains(default_member) {
-                    return Err(miette::miette!(
+                    return Err(crate::aco_error!(
+                        31342,
                         "default workspace member '{default_member}' is not listed in workspace.members"
                     ));
                 }
@@ -1351,9 +1440,9 @@ fn workspace_command(command: WorkspaceCommand) -> Result<ExitCode> {
 }
 
 fn registry_config_path() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or_else(|| miette::miette!("HOME is not set; cannot locate Alaco configuration"))?;
+    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
+        crate::aco_error!(31363, "HOME is not set; cannot locate Alaco configuration")
+    })?;
     Ok(home.join(".config/alaco/config.toml"))
 }
 
